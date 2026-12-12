@@ -47,7 +47,6 @@ export function createApiApp() {
     await next();
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
-    c.header('X-Frame-Options', 'SAMEORIGIN');
   });
 
   app.get('/api/health', async (c) => {

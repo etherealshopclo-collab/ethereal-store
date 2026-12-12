@@ -66,6 +66,12 @@ export function CheckoutPage() {
     document.title = 'Guest Checkout — ETHEREAL';
   }, []);
 
+  useEffect(() => {
+    if (enabledMethods.length > 0 && !enabledMethods.some((m) => m.method === paymentMethod)) {
+      setPaymentMethod(enabledMethods[0].method);
+    }
+  }, [enabledMethods, paymentMethod]);
+
   const matchedZone = useMemo(() => {
     const cityLower = city.trim().toLowerCase();
     const activeZones = bundle.shippingZones.filter((z) => z.isActive);

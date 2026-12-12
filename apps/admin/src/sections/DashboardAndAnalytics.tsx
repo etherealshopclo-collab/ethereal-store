@@ -146,7 +146,7 @@ export function DashboardAndAnalytics({
               </div>
               <button
                 type="button"
-                onClick={() => onNavigate('storage')}
+                onClick={() => onNavigate('storage_retention')}
                 className="px-3 py-1.5 border border-[#EF4444] text-xs text-white cursor-pointer"
               >
                 Inspect Retention

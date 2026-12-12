@@ -63,7 +63,8 @@ async function startServer() {
   // Forward /api/* directly to the Cloudflare Worker Hono fetch handler
   app.use('/api', async (req, res) => {
     try {
-      const protocol = req.protocol || 'http';
+      const protoHeader = req.get('x-forwarded-proto');
+      const protocol = (protoHeader ? protoHeader.split(',')[0].trim() : req.protocol) || 'http';
       const host = req.get('host') || `localhost:${port}`;
       const url = new URL(req.originalUrl, `${protocol}://${host}`);
 
@@ -114,8 +115,10 @@ async function startServer() {
   });
 
   app.use((req, res, next) => {
-    if (req.originalUrl === '/admin') {
-      return res.redirect(302, '/admin/');
+    if (req.path === '/admin') {
+      const qsIndex = req.originalUrl.indexOf('?');
+      const qs = qsIndex >= 0 ? req.originalUrl.slice(qsIndex) : '';
+      return res.redirect(302, `/admin/${qs}`);
     }
     return next();
   });
@@ -140,14 +143,14 @@ async function startServer() {
     const adminVite = await createViteServer({
       root: adminRoot,
       configFile: path.join(adminRoot, 'vite.config.ts'),
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
 
     const storefrontVite = await createViteServer({
       root: storefrontRoot,
       configFile: path.join(storefrontRoot, 'vite.config.ts'),
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
 

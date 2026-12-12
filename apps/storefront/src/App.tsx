@@ -1,3 +1,4 @@
+import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { Route, Routes } from 'react-router-dom';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { StorefrontLayout } from './components/StorefrontLayout';
@@ -84,11 +85,53 @@ function StorefrontRoutes() {
   );
 }
 
+class StorefrontErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean; message: string }
+> {
+  state = { hasError: false, message: '' };
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error.message || 'Unexpected rendering error' };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('Storefront error boundary:', error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-[#050505] text-[#F5F5F5] flex items-center justify-center p-6">
+          <div className="max-w-md border border-[#27272A] bg-[#0B0B0D] p-8 text-center space-y-4">
+            <h1 style={{ fontFamily: '"Cinzel", Georgia, serif' }} className="text-2xl text-white">
+              ETHEREAL
+            </h1>
+            <p className="text-sm text-[#A1A1AA]">
+              Something interrupted this view: {this.state.message}
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-5 py-2 border border-[#71717A] text-xs uppercase tracking-[0.14em] text-white hover:bg-white hover:text-black transition-colors cursor-pointer"
+            >
+              Reload Storefront
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export function App() {
   return (
-    <StoreProvider>
-      <StorefrontRoutes />
-    </StoreProvider>
+    <StorefrontErrorBoundary>
+      <StoreProvider>
+        <StorefrontRoutes />
+      </StoreProvider>
+    </StorefrontErrorBoundary>
   );
 }
 

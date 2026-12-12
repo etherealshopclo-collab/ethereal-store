@@ -92,9 +92,14 @@ export function StorageRetentionBackup({
 
   const runDryRun = async () => {
     setErr(null);
-    const res = await adminFetch<{ result: typeof dryRunResult }>('/admin/retention/dry-run', { method: 'POST' });
-    setDryRunResult(res.result);
-    setMsg('Dry-run preview completed (zero records modified).');
+    setMsg(null);
+    try {
+      const res = await adminFetch<{ result: typeof dryRunResult }>('/admin/retention/dry-run', { method: 'POST' });
+      setDryRunResult(res.result);
+      setMsg('Dry-run preview completed (zero records modified).');
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Unable to execute retention dry-run.');
+    }
   };
 
   const executeManualRetention = async () => {

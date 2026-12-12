@@ -8,7 +8,7 @@
     "apps/*"
   ],
   "scripts": {
-    "dev": "tsx apps/api/src/dev-server.ts",
+    "dev": "npm run build --workspace=@ethereal/shared && tsx apps/api/src/dev-server.ts",
     "build": "npm run build --workspace=@ethereal/shared && npm run build --workspace=@ethereal/storefront && npm run build --workspace=@ethereal/admin && npm run build --workspace=@ethereal/api",
     "typecheck": "npm run build --workspace=@ethereal/shared && npm run typecheck --workspace=@ethereal/api && npm run typecheck --workspace=@ethereal/storefront && npm run typecheck --workspace=@ethereal/admin",
     "lint": "npm run typecheck",

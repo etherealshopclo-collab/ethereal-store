@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Component, useCallback, useEffect, useState, type ErrorInfo, type ReactNode } from 'react';
 import {
   Activity,
   BarChart3,
@@ -76,6 +76,46 @@ const NAV_ITEMS: Array<{ id: AdminTab; label: string; group: string; icon: typeo
   { id: 'backups', label: '19. Backups & Restore', group: 'System', icon: Database },
 ];
 
+class AdminErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean; message: string }
+> {
+  state = { hasError: false, message: '' };
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error.message || 'Unexpected admin console error' };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('Admin console error boundary:', error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-[#050505] text-[#F4F4F5] flex items-center justify-center p-6">
+          <div className="max-w-md border border-[#27272A] bg-[#0B0B0D] p-8 text-center space-y-4">
+            <h1 style={{ fontFamily: '"Cinzel", Georgia, serif' }} className="text-xl text-white">
+              ETHEREAL OWNER CONSOLE
+            </h1>
+            <p className="text-xs text-[#FCA5A5]">
+              A view error occurred: {this.state.message}
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 bg-[#EAEAEA] text-[#09090B] text-xs font-semibold uppercase tracking-wider cursor-pointer"
+            >
+              Reload Console
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export function App() {
   const [authStatus, setAuthStatus] = useState<{
     needsOwnerSetup: boolean;
@@ -146,12 +186,14 @@ export function App() {
 
   if (!user) {
     return (
-      <AdminAuthScreen
-        status={authStatus}
-        onAuthenticated={(u) => {
-          setUser(u);
-        }}
-      />
+      <AdminErrorBoundary>
+        <AdminAuthScreen
+          status={authStatus}
+          onAuthenticated={(u) => {
+            setUser(u);
+          }}
+        />
+      </AdminErrorBoundary>
     );
   }
 
@@ -225,85 +267,87 @@ export function App() {
   );
 
   return (
-    <div className="min-h-screen bg-[#050505] text-[#F4F4F5] flex">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">{sidebarContent}</aside>
+    <AdminErrorBoundary>
+      <div className="min-h-screen bg-[#050505] text-[#F4F4F5] flex">
+        {/* Desktop Sidebar */}
+        <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">{sidebarContent}</aside>
 
-      {/* Mobile Drawer */}
-      {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="w-72 max-w-[85vw] h-full">{sidebarContent}</div>
-          <div className="flex-1 bg-black/75" onClick={() => setMobileMenuOpen(false)} />
+        {/* Mobile Drawer */}
+        {mobileMenuOpen && (
+          <div className="fixed inset-0 z-50 lg:hidden flex">
+            <div className="w-72 max-w-[85vw] h-full">{sidebarContent}</div>
+            <div className="flex-1 bg-black/75" onClick={() => setMobileMenuOpen(false)} />
+          </div>
+        )}
+
+        {/* Main Content Area */}
+        <div className="flex-1 min-w-0 flex flex-col">
+          <header className="lg:hidden h-14 px-4 border-b border-[#27272A] bg-[#09090B] flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="p-1.5 border border-[#27272A] text-white"
+              aria-label="Open navigation"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            <span style={{ fontFamily: '"Cinzel", Georgia, serif' }} className="text-sm tracking-[0.16em]">
+              ETHEREAL ADMIN
+            </span>
+            <span className="text-[11px] text-[#71717A]">{user.role}</span>
+          </header>
+
+          <main className="p-5 sm:p-7 max-w-[1440px] w-full mx-auto">
+            {(activeTab === 'dashboard' || activeTab === 'analytics') && (
+              <DashboardAndAnalytics mode={activeTab} onNavigate={(t) => setActiveTab(t as AdminTab)} />
+            )}
+            {(activeTab === 'products' || activeTab === 'categories' || activeTab === 'inventory') && (
+              <ProductsAndCatalog mode={activeTab} />
+            )}
+            {(activeTab === 'orders' || activeTab === 'customers') && (
+              <OrdersAndCustomers mode={activeTab} onRequireReauth={handleRequireReauth} />
+            )}
+            {(activeTab === 'builder' ||
+              activeTab === 'header_footer' ||
+              activeTab === 'pages_content' ||
+              activeTab === 'seo') && (
+              <VisualBuilderAndDesign mode={activeTab} onRequireReauth={handleRequireReauth} />
+            )}
+            {(activeTab === 'discounts' ||
+              activeTab === 'marketing' ||
+              activeTab === 'activity' ||
+              activeTab === 'features' ||
+              activeTab === 'security' ||
+              activeTab === 'settings') && (
+              <MarketingPromosSettings
+                mode={activeTab}
+                user={user}
+                onUserUpdated={setUser}
+                onRequireReauth={handleRequireReauth}
+              />
+            )}
+            {(activeTab === 'storage_retention' || activeTab === 'backups') && (
+              <StorageRetentionBackup mode={activeTab} onRequireReauth={handleRequireReauth} />
+            )}
+          </main>
         </div>
-      )}
 
-      {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        <header className="lg:hidden h-14 px-4 border-b border-[#27272A] bg-[#09090B] flex items-center justify-between">
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen(true)}
-            className="p-1.5 border border-[#27272A] text-white"
-            aria-label="Open navigation"
-          >
-            <Menu className="w-4 h-4" />
-          </button>
-          <span style={{ fontFamily: '"Cinzel", Georgia, serif' }} className="text-sm tracking-[0.16em]">
-            ETHEREAL ADMIN
-          </span>
-          <span className="text-[11px] text-[#71717A]">{user.role}</span>
-        </header>
-
-        <main className="p-5 sm:p-7 max-w-[1440px] w-full mx-auto">
-          {(activeTab === 'dashboard' || activeTab === 'analytics') && (
-            <DashboardAndAnalytics mode={activeTab} onNavigate={(t) => setActiveTab(t as AdminTab)} />
-          )}
-          {(activeTab === 'products' || activeTab === 'categories' || activeTab === 'inventory') && (
-            <ProductsAndCatalog mode={activeTab} />
-          )}
-          {(activeTab === 'orders' || activeTab === 'customers') && (
-            <OrdersAndCustomers mode={activeTab} onRequireReauth={handleRequireReauth} />
-          )}
-          {(activeTab === 'builder' ||
-            activeTab === 'header_footer' ||
-            activeTab === 'pages_content' ||
-            activeTab === 'seo') && (
-            <VisualBuilderAndDesign mode={activeTab} onRequireReauth={handleRequireReauth} />
-          )}
-          {(activeTab === 'discounts' ||
-            activeTab === 'marketing' ||
-            activeTab === 'activity' ||
-            activeTab === 'features' ||
-            activeTab === 'security' ||
-            activeTab === 'settings') && (
-            <MarketingPromosSettings
-              mode={activeTab}
-              user={user}
-              onUserUpdated={setUser}
-              onRequireReauth={handleRequireReauth}
-            />
-          )}
-          {(activeTab === 'storage_retention' || activeTab === 'backups') && (
-            <StorageRetentionBackup mode={activeTab} onRequireReauth={handleRequireReauth} />
-          )}
-        </main>
+        <ReauthModal
+          open={reauthOpen}
+          totpEnabled={user.totpEnabled}
+          onClose={() => {
+            setReauthOpen(false);
+            setPendingRetry(null);
+          }}
+          onSuccess={() => {
+            setReauthOpen(false);
+            const fn = pendingRetry;
+            setPendingRetry(null);
+            if (fn) void fn();
+          }}
+        />
       </div>
-
-      <ReauthModal
-        open={reauthOpen}
-        totpEnabled={user.totpEnabled}
-        onClose={() => {
-          setReauthOpen(false);
-          setPendingRetry(null);
-        }}
-        onSuccess={() => {
-          setReauthOpen(false);
-          const fn = pendingRetry;
-          setPendingRetry(null);
-          if (fn) void fn();
-        }}
-      />
-    </div>
+    </AdminErrorBoundary>
   );
 }
 

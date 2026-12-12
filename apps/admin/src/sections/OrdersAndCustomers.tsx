@@ -74,6 +74,9 @@ export function OrdersAndCustomers({
   }, [loadData]);
 
   useEffect(() => {
+    let active = true;
+    let createdUrl: string | null = null;
+
     if (selectedOrder) {
       setCourierName(selectedOrder.courierName || '');
       setTrackingNumber(selectedOrder.trackingNumber || '');
@@ -86,14 +89,30 @@ export function OrdersAndCustomers({
         })
           .then((r) => (r.ok ? r.blob() : null))
           .then((b) => {
-            if (b) setProofBlobUrl(URL.createObjectURL(b));
-            else setProofBlobUrl(null);
+            if (!active) return;
+            if (b) {
+              createdUrl = URL.createObjectURL(b);
+              setProofBlobUrl(createdUrl);
+            } else {
+              setProofBlobUrl(null);
+            }
           })
-          .catch(() => setProofBlobUrl(null));
+          .catch(() => {
+            if (active) setProofBlobUrl(null);
+          });
       } else {
         setProofBlobUrl(null);
       }
+    } else {
+      setProofBlobUrl(null);
     }
+
+    return () => {
+      active = false;
+      if (createdUrl) {
+        URL.revokeObjectURL(createdUrl);
+      }
+    };
   }, [selectedOrder]);
 
   if (mode === 'customers') {
@@ -326,13 +345,18 @@ export function OrdersAndCustomers({
                       key={st}
                       type="button"
                       onClick={async () => {
-                        const res = await adminFetch<{ order: OrderRecord }>(`/admin/orders/${selectedOrder.id}/status`, {
-                          method: 'PATCH',
-                          body: JSON.stringify({ fulfilmentStatus: st }),
-                        });
-                        setSelectedOrder(res.order);
-                        setFeedback(`Order marked ${st}.`);
-                        await loadData();
+                        setError(null);
+                        try {
+                          const res = await adminFetch<{ order: OrderRecord }>(`/admin/orders/${selectedOrder.id}/status`, {
+                            method: 'PATCH',
+                            body: JSON.stringify({ fulfilmentStatus: st }),
+                          });
+                          setSelectedOrder(res.order);
+                          setFeedback(`Order marked ${st}.`);
+                          await loadData();
+                        } catch (e) {
+                          setError(e instanceof Error ? e.message : 'Unable to update fulfilment status.');
+                        }
                       }}
                       className={`px-2.5 py-1 text-[11px] border cursor-pointer ${
                         selectedOrder.fulfilmentStatus === st
@@ -429,13 +453,18 @@ export function OrdersAndCustomers({
                   <button
                     type="button"
                     onClick={async () => {
-                      const res = await adminFetch<{ order: OrderRecord }>(`/admin/orders/${selectedOrder.id}/courier`, {
-                        method: 'PATCH',
-                        body: JSON.stringify({ courierName, trackingNumber }),
-                      });
-                      setSelectedOrder(res.order);
-                      setFeedback('Courier info saved.');
-                      await loadData();
+                      setError(null);
+                      try {
+                        const res = await adminFetch<{ order: OrderRecord }>(`/admin/orders/${selectedOrder.id}/courier`, {
+                          method: 'PATCH',
+                          body: JSON.stringify({ courierName, trackingNumber }),
+                        });
+                        setSelectedOrder(res.order);
+                        setFeedback('Courier info saved.');
+                        await loadData();
+                      } catch (e) {
+                        setError(e instanceof Error ? e.message : 'Unable to save courier info.');
+                      }
                     }}
                     className="px-3 h-9 border border-[#52525B] text-xs text-white cursor-pointer"
                   >
@@ -463,12 +492,17 @@ export function OrdersAndCustomers({
                       <button
                         type="button"
                         onClick={async () => {
-                          const res = await adminFetch<{ order: OrderRecord }>(
-                            `/admin/orders/${selectedOrder.id}/holds/${h.id}/resolve`,
-                            { method: 'POST', body: JSON.stringify({ resolutionNotes: 'Resolved by owner' }) }
-                          );
-                          setSelectedOrder(res.order);
-                          await loadData();
+                          setError(null);
+                          try {
+                            const res = await adminFetch<{ order: OrderRecord }>(
+                              `/admin/orders/${selectedOrder.id}/holds/${h.id}/resolve`,
+                              { method: 'POST', body: JSON.stringify({ resolutionNotes: 'Resolved by owner' }) }
+                            );
+                            setSelectedOrder(res.order);
+                            await loadData();
+                          } catch (e) {
+                            setError(e instanceof Error ? e.message : 'Unable to resolve hold.');
+                          }
                         }}
                         className="underline text-[#A1A1AA] hover:text-white cursor-pointer"
                       >
@@ -499,13 +533,18 @@ export function OrdersAndCustomers({
                     type="button"
                     onClick={async () => {
                       if (!holdReason.trim()) return;
-                      const res = await adminFetch<{ order: OrderRecord }>(`/admin/orders/${selectedOrder.id}/holds`, {
-                        method: 'POST',
-                        body: JSON.stringify({ holdType, reason: holdReason }),
-                      });
-                      setSelectedOrder(res.order);
-                      setHoldReason('');
-                      await loadData();
+                      setError(null);
+                      try {
+                        const res = await adminFetch<{ order: OrderRecord }>(`/admin/orders/${selectedOrder.id}/holds`, {
+                          method: 'POST',
+                          body: JSON.stringify({ holdType, reason: holdReason }),
+                        });
+                        setSelectedOrder(res.order);
+                        setHoldReason('');
+                        await loadData();
+                      } catch (e) {
+                        setError(e instanceof Error ? e.message : 'Unable to place retention hold.');
+                      }
                     }}
                     className="px-3 h-9 border border-[#3B82F6] text-xs text-[#93C5FD] cursor-pointer"
                   >
