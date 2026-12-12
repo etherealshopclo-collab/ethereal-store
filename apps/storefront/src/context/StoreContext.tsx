@@ -1,0 +1,275 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
+import {
+  DEFAULT_CONTENT_STRINGS,
+  DEFAULT_FEATURE_FLAGS,
+  DEFAULT_FOOTER_CONFIG,
+  DEFAULT_HEADER_CONFIG,
+  DEFAULT_PAGES,
+  DEFAULT_PAYMENT_METHODS,
+  DEFAULT_SHIPPING_ZONES,
+  DEFAULT_THEME_TOKENS,
+  type Product,
+  type SiteBundle,
+} from '@ethereal/shared';
+
+export interface StoredCartItem {
+  productId: string;
+  variantId: string;
+  size: string;
+  color: string | null;
+  name: string;
+  slug: string;
+  unitPricePaisa: number;
+  imageUrl: string;
+  quantity: number;
+}
+
+interface StoreContextValue {
+  bundle: SiteBundle;
+  products: Product[];
+  loading: boolean;
+  error: string | null;
+  isPreviewMode: boolean;
+  cart: StoredCartItem[];
+  cartCount: number;
+  cartSubtotalPaisa: number;
+  refreshStore: () => Promise<void>;
+  addToCart: (product: Product, variantId: string, quantity?: number) => void;
+  updateCartQty: (variantId: string, delta: number) => void;
+  removeFromCart: (variantId: string) => void;
+  clearCart: () => void;
+  t: (key: string, fallback?: string) => string;
+  resolveMediaUrl: (mediaId: string | null | undefined, mobile?: boolean) => string | null;
+}
+
+const FALLBACK_BUNDLE: SiteBundle = {
+  versionId: 'fallback',
+  versionNumber: 0,
+  status: 'published',
+  publishedAt: null,
+  publishedBy: null,
+  theme: DEFAULT_THEME_TOKENS,
+  header: DEFAULT_HEADER_CONFIG,
+  footer: DEFAULT_FOOTER_CONFIG,
+  content: DEFAULT_CONTENT_STRINGS,
+  pages: DEFAULT_PAGES,
+  mediaMap: {},
+  featureFlags: DEFAULT_FEATURE_FLAGS,
+  shippingZones: DEFAULT_SHIPPING_ZONES,
+  paymentMethods: DEFAULT_PAYMENT_METHODS,
+  storeMeta: {
+    brandName: 'ETHEREAL',
+    instagramHandle: '@ethere4l.clo',
+    location: 'Karachi, Pakistan',
+    currency: 'PKR',
+    timezone: 'Asia/Karachi',
+    country: 'Pakistan',
+    returnsPolicyVersion: '2026-v1-no-returns',
+    contactEmail: 'ethereal.shop.clo@gmail.com',
+  },
+};
+
+const CART_STORAGE_KEY = 'ethereal_cart_v1';
+const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) || '/api';
+
+const StoreContext = createContext<StoreContextValue | null>(null);
+
+export function StoreProvider({ children }: { children: ReactNode }) {
+  const isPreviewMode = useMemo(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('preview') === 'draft';
+  }, []);
+
+  const [bundle, setBundle] = useState<SiteBundle>(FALLBACK_BUNDLE);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [cart, setCart] = useState<StoredCartItem[]>(() => {
+    try {
+      const raw = localStorage.getItem(CART_STORAGE_KEY);
+      return raw ? (JSON.parse(raw) as StoredCartItem[]) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+    } catch {
+      // Ignore storage failures
+    }
+  }, [cart]);
+
+  const refreshStore = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const urlParams = new URLSearchParams(window.location.search);
+      const previewToken = urlParams.get('previewToken');
+      const qs = isPreviewMode
+        ? `?preview=draft${previewToken ? `&previewToken=${encodeURIComponent(previewToken)}` : ''}`
+        : '';
+      const res = await fetch(`${API_BASE}/storefront/bootstrap${qs}`);
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as { bundle: SiteBundle; products: Product[] };
+      if (data.bundle) setBundle(data.bundle);
+      if (Array.isArray(data.products)) setProducts(data.products);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load store');
+    } finally {
+      setLoading(false);
+    }
+  }, [isPreviewMode]);
+
+  useEffect(() => {
+    void refreshStore();
+  }, [refreshStore]);
+
+  // Apply dynamic CSS custom properties from Admin Theme Tokens
+  useEffect(() => {
+    const root = document.documentElement;
+    const th = bundle.theme;
+    root.style.setProperty('--eth-bg-primary', th.bgPrimary);
+    root.style.setProperty('--eth-bg-secondary', th.bgSecondary);
+    root.style.setProperty('--eth-bg-surface', th.bgSurface);
+    root.style.setProperty('--eth-bg-header', th.bgHeader);
+    root.style.setProperty('--eth-bg-footer', th.bgFooter);
+    root.style.setProperty('--eth-bg-card', th.bgCard);
+    root.style.setProperty('--eth-bg-stage', th.bgProductStage);
+    root.style.setProperty('--eth-text-primary', th.textPrimary);
+    root.style.setProperty('--eth-text-muted', th.textMuted);
+    root.style.setProperty('--eth-text-inverse', th.textInverse);
+    root.style.setProperty('--eth-accent', th.accent);
+    root.style.setProperty('--eth-border-subtle', th.borderSubtle);
+    root.style.setProperty('--eth-border-strong', th.borderStrong);
+    root.style.setProperty('--eth-btn-primary-bg', th.btnPrimaryBg);
+    root.style.setProperty('--eth-btn-primary-text', th.btnPrimaryText);
+    root.style.setProperty('--eth-btn-outline-border', th.btnOutlineBorder);
+    root.style.setProperty('--eth-btn-outline-text', th.btnOutlineText);
+    root.style.setProperty('--eth-font-heading', th.fontHeading);
+    root.style.setProperty('--eth-font-body', th.fontBody);
+    root.style.setProperty('--eth-font-button', th.fontButton);
+  }, [bundle.theme]);
+
+  const addToCart = useCallback((product: Product, variantId: string, quantity = 1) => {
+    const variant = product.variants.find((v) => v.id === variantId) ?? product.variants[0];
+    if (!variant || variant.stock <= 0) return;
+    const unitPrice =
+      product.salePricePaisa !== null && product.salePricePaisa < product.pricePaisa
+        ? product.salePricePaisa
+        : product.pricePaisa;
+    const primaryImage = product.images[0]?.url || '';
+
+    setCart((prev) => {
+      const existing = prev.find((item) => item.variantId === variant.id);
+      const nextQty = Math.min(variant.stock, (existing?.quantity ?? 0) + Math.max(1, quantity));
+      if (existing) {
+        return prev.map((item) =>
+          item.variantId === variant.id
+            ? { ...item, quantity: nextQty, unitPricePaisa: unitPrice, imageUrl: primaryImage }
+            : item
+        );
+      }
+      return [
+        ...prev,
+        {
+          productId: product.id,
+          variantId: variant.id,
+          size: variant.size,
+          color: variant.color,
+          name: product.name,
+          slug: product.slug,
+          unitPricePaisa: unitPrice,
+          imageUrl: primaryImage,
+          quantity: Math.min(variant.stock, Math.max(1, quantity)),
+        },
+      ];
+    });
+  }, []);
+
+  const updateCartQty = useCallback((variantId: string, delta: number) => {
+    setCart((prev) =>
+      prev
+        .map((item) =>
+          item.variantId === variantId ? { ...item, quantity: item.quantity + delta } : item
+        )
+        .filter((item) => item.quantity > 0)
+    );
+  }, []);
+
+  const removeFromCart = useCallback((variantId: string) => {
+    setCart((prev) => prev.filter((item) => item.variantId !== variantId));
+  }, []);
+
+  const clearCart = useCallback(() => {
+    setCart([]);
+  }, []);
+
+  const t = useCallback(
+    (key: string, fallback?: string) => {
+      return bundle.content[key] ?? DEFAULT_CONTENT_STRINGS[key] ?? fallback ?? key;
+    },
+    [bundle.content]
+  );
+
+  const resolveMediaUrl = useCallback(
+    (mediaId: string | null | undefined, mobile = false): string | null => {
+      if (!mediaId) return null;
+      const asset = bundle.mediaMap[mediaId];
+      if (!asset) return null;
+      if (mobile && asset.mobileUrl) return asset.mobileUrl;
+      return asset.url;
+    },
+    [bundle.mediaMap]
+  );
+
+  const cartCount = useMemo(() => cart.reduce((sum, i) => sum + i.quantity, 0), [cart]);
+  const cartSubtotalPaisa = useMemo(
+    () => cart.reduce((sum, i) => sum + i.unitPricePaisa * i.quantity, 0),
+    [cart]
+  );
+
+  return (
+    <StoreContext.Provider
+      value={{
+        bundle,
+        products,
+        loading,
+        error,
+        isPreviewMode,
+        cart,
+        cartCount,
+        cartSubtotalPaisa,
+        refreshStore,
+        addToCart,
+        updateCartQty,
+        removeFromCart,
+        clearCart,
+        t,
+        resolveMediaUrl,
+      }}
+    >
+      {children}
+    </StoreContext.Provider>
+  );
+}
+
+export function useStore() {
+  const ctx = useContext(StoreContext);
+  if (!ctx) throw new Error('useStore must be used inside StoreProvider');
+  return ctx;
+}
+
+export { API_BASE };

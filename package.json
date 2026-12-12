@@ -3,24 +3,23 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "scripts": {
-    "dev": "vite --host 0.0.0.0 --port 3000",
-    "build": "vite build",
-    "preview": "vite preview --host 0.0.0.0 --port 3000",
-    "lint": "tsc --noEmit"
-  },
-  "dependencies": {
-    "lucide-react": "^0.475.0",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "dev": "tsx apps/api/src/dev-server.ts",
+    "build": "npm run build --workspace=@ethereal/shared && npm run build --workspace=@ethereal/storefront && npm run build --workspace=@ethereal/admin && npm run build --workspace=@ethereal/api",
+    "typecheck": "npm run build --workspace=@ethereal/shared && npm run typecheck --workspace=@ethereal/api && npm run typecheck --workspace=@ethereal/storefront && npm run typecheck --workspace=@ethereal/admin",
+    "lint": "npm run typecheck",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:migrate:local": "tsx apps/api/src/migrate-local.ts"
   },
   "devDependencies": {
-    "@tailwindcss/vite": "^4.0.14",
-    "@types/react": "^19.0.10",
-    "@types/react-dom": "^19.0.4",
-    "@vitejs/plugin-react": "^4.3.4",
-    "tailwindcss": "^4.0.14",
+    "@types/node": "^22.13.10",
+    "tsx": "^4.19.3",
     "typescript": "^5.7.3",
-    "vite": "^6.2.0"
+    "vitest": "^3.0.9"
   }
 }

@@ -1,5 +1,5 @@
 {
-  "name": "Ethereal Store",
-  "description": "Contemporary quiet-luxury apparel storefront featuring tailored outerwear, Belgian linen shirting, pleated wool trousers, and cashmere knitwear.",
+  "name": "ETHEREAL",
+  "description": "ETHEREAL dark gothic anime streetwear storefront and separate owner admin panel on Cloudflare Pages, Workers, D1, and R2.",
   "requestFramePermissions": []
 }

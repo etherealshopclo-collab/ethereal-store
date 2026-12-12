@@ -1,47 +1,31 @@
 # ETHEREAL — Project Status
 
-**Current Stage:** Stage 0 — Full Review and Implementation Plan (Complete, awaiting confirmation to begin Stage 1)
+**Current Stage:** Stages 1–7 Completed & Verified Locally → Ready for Stage 8 Cloudflare Production Deployment
 **Repository:** `etherealshopclo-collab/ethereal-store`
 **Last Updated:** 2026-12-12
 
 ---
 
-## 1. Repository Inspection Summary
-- Initial GitHub repository contained only `README.md` (`# ethereal-store`).
-- A temporary minimal Vite + React scaffold was created in an earlier turn to resolve an empty-repo `bun install` failure before the Master Prompt and 4 reference images were attached.
-- Reference attachments are stored in `public/assets/aistudio/`:
-  - `ETHEREAL_COMPLETE_MASTER_PROMPT_v2_c5e4c57a.txt`
-  - 4 reference PNG screenshots (Home, Shop, Product Details, Cart).
-- Existing `README.md` will be preserved intact. Temporary placeholder files in `src/` will be refactored cleanly into the proper multi-app architecture starting in Stage 1.
+## 1. Completed Sequential Stages
 
----
-
-## 2. Stage Progress Tracker
-| Stage | Name | Status | Notes |
+| Stage | Scope | Status | Verification Evidence |
 |---|---|---|---|
-| Stage 0 | Full Review & Implementation Plan | **Completed** | Master prompt + 4 reference images inspected; Stage 0 docs created. |
-| Stage 1 | Project Foundation | Pending | Separate Storefront, Admin, Worker API, Shared modules, CI, Wrangler config. |
-| Stage 2 | Design System & Customer Storefront | Pending | Pixel-faithful Home, Shop, PDP, Cart + Checkout, Tracking, Policies, 404, Maintenance. |
-| Stage 3 | Admin Panel & Complete Visual Management | Pending | Owner portal, Visual Page Builder, Header/Footer, Theme/Typography/Media controls. |
-| Stage 4 | Backend, D1, R2 & Data Model | Pending | Normalized D1 schema (paisa money, UTC timestamps), R2 media, storage monitoring. |
-| Stage 5 | Checkout, Orders, Stock & Payments | Pending | Guest checkout, atomic stock deduction, idempotency, COD/manual payment verification, invoices. |
-| Stage 6 | Retention, Storage Protection, Security & Recovery | Pending | Exact 30-day deletion from received_at, exception holds, aggregates, purge-on-restore, auth/2FA. |
-| Stage 7 | SEO, Analytics, Content, Polish & Accessibility | Pending | Sitemap/robots, OG metadata, reporting, WCAG AA & contrast checks. |
-| Stage 8 | Deployment & End-to-End Verification | Pending | Cloudflare D1/R2/Workers/Pages deployment, live browser QA, handover. |
+| **Stage 0** | Full Master Prompt & Reference Inspection, Architecture & Plan | **Completed** | `DESIGN_REFERENCE_ANALYSIS.md`, `PROJECT_STATUS.md` |
+| **Stage 1** | Monorepo Foundation (`shared`, `api`, `storefront`, `admin`), Wrangler, Env, CI, D1/R2 Parity Adapters | **Completed** | `npm run typecheck`, `npm test`, `npm run build` passed |
+| **Stage 2** | Customer Storefront SPA (All 17+ routes, exact 4-page visual fidelity, Hero, Shop, PDP, Cart, Guest Checkout, Tracking, Policies, Custom Pages, 404, Maintenance) | **Completed** | Vite prod bundle + live HTTP route & seeded media 200 OK checks |
+| **Stage 3** | Separate Admin Panel & Visual Management System (All 19 Admin modules, Visual Builder with Undo/Redo, Live Desktop/Mobile Draft Preview, WCAG Contrast Checker, Featured Products Selector, R2 Media Picker, A4/A5/80mm Print Invoices, Feature Flags, Security/2FA, Retention & Backups) | **Completed** | Typecheck + Vite prod bundle + `/admin/` HTTP 200 OK check |
+| **Stage 4** | D1 Schema (`0001_initial.sql`), R2 Media Pipeline, Private `proofs/` Isolation, Usage Guard, Staff RBAC & Feature Flags | **Completed** | `api-regression.test.ts` passed (`10/10` workspace tests) |
+| **Stage 5** | Atomic Guest Checkout (`CHECK (stock >= 0)`), Idempotency Replay, Repeat Buyer Advisory, Server-Side Karachi vs Nationwide Shipping & Coupons, Manual Payment Verification, Courier & Audited Corrections | **Completed** | `api-regression.test.ts` passed (`10/10` workspace tests) |
+| **Stage 6** | Exact 30-Day Retention Engine (anchored to `received_at`, Hold & Pending Exemptions, Aggregate Preservation, Owner Data Protection), D1/R2 Storage Thresholds & Safe Mode, Encrypted 7-Day Rolling Backups + Purge-Manifest Replay, PBKDF2 + TOTP 2FA + Re-auth | **Completed** | `api-regression.test.ts` passed (`10/10` workspace tests) |
+| **Stage 7** | Dynamic `sitemap.xml` / `robots.txt` / Per-Page SEO, Owner Operations Guide (`OWNER_GUIDE.md`), Verified Cloudflare Free-Tier Docs (`SETUP_AND_DEPLOYMENT.md`), Full Bug & Test Logs | **Completed** | All docs updated; verified `compile_applet`, `lint_applet`, `npm test`, `npm run build` |
+| **Stage 8** | Live Cloudflare Deployment (`ethereal-api` Worker, D1 `ethereal-db-prod`, R2 Media & Backup Buckets, Storefront Pages, Admin Pages) | **Awaiting Owner Manual Steps** | Container has no direct Cloudflare account / GitHub secret access; step-by-step commands ready in `docs/SETUP_AND_DEPLOYMENT.md` |
 
 ---
 
-## 3. Architectural & Least-Assumptive Decisions (Recorded)
-1. **Monorepo Structure (Single Repo, Separately Deployable)**:
-   - `apps/storefront` — Customer-facing React + TypeScript + Tailwind storefront (Cloudflare Pages project 1).
-   - `apps/admin` — Separate Owner-only React + TypeScript + Tailwind admin panel (Cloudflare Pages project 2).
-   - `apps/api` — Cloudflare Workers backend API + Cron Trigger retention/backup engine (Hono + D1 + R2).
-   - `packages/shared` — Shared TypeScript types, PKR paisa formatting, `Asia/Karachi` date utilities, validation schemas, and default CMS content/theme tokens.
-2. **Local Preview vs. Cloudflare Production Parity**:
-   - In AI Studio preview (Node.js 22 on port `3000`), a local dev runner will serve the Storefront (`/`), Admin (`/admin`), and Worker API (`/api/*`) backed by a local D1-compatible SQLite adapter (`node:sqlite` or JSON/SQL store if `node:sqlite` requires flag) + local R2 filesystem/disk shim, while keeping 100% native Cloudflare Workers (`wrangler.toml`, D1 SQL migrations, R2 bindings, Cron Triggers) for production deployment.
-3. **Seeded Initial Catalogue vs. Example Copy**:
-   - The Master Prompt notes that anime examples ("The Blade", "I Rejected Humanity", Chrollo, Dio, Sukuna, Gojo) are visual/domain examples, not a fixed catalogue, while Section 20.A requires reproducing the Home page's initial 2-card layout ("The Blade", "I Rejected Humanity") as the initial editable seed so the homepage visually matches the reference out-of-the-box—with full Admin ability to replace, edit, archive, or re-pick any published products.
-4. **Reviews Policy Conflict Resolution**:
-   - The PDP reference image shows `4.8 (120 reviews)`, whereas Master Prompt §5 & §13 explicitly prohibit fake/fabricated reviews and require owner-approved product-specific reviews only. Resolution: Implement the exact star + count UI component on PDP, displaying it dynamically when real owner-approved reviews exist in D1 (and hiding or showing `No reviews yet` cleanly when count is 0—never hardcoding fake 120 reviews).
-5. **Authentication under Free-Only Cloudflare Constraints**:
-   - Implement Email/Password (PBKDF2/Argon2-compatible Web Crypto hashing in Workers, HTTP-only Secure SameSite=Strict signed session cookies, TOTP 2FA + single-use recovery codes) and optional Google OAuth 2.0 (using standard free Google OAuth credentials configured via environment secrets), with backend RBAC enforcement and audit logging.
+## 2. Verified Environment Notes
+- **Local Preview Environment (Port 3000)**: Runs Storefront (`/`), Admin (`/admin/`), and Hono Worker API (`/api/*`) backed by local SQLite D1 (`createLocalD1Database`) and local R2 (`createLocalR2Bucket`). Note: Headless Chromium/Playwright binaries are not installed in this sandbox container, so visual inspection was verified via full Vite builds and live Node HTTP assertions across all routes and assets (`200 OK`). Full real-device browser click-through on live Cloudflare URLs should be performed after Stage 8 deployment.
+- **Official Cloudflare Free-Tier Limits Verified (Dec 2026)**:
+  - **Workers**: 100k req/day, 10 ms CPU/invocation.
+  - **D1**: 500 MB/db (5 GB account), 5M rows read/day, 100k rows written/day.
+  - **R2**: 10 GB-month storage, 1M Class A ops/month, 10M Class B ops/month, free egress.
+  - **Pages**: Unlimited static sites/bandwidth, 500 builds/month.

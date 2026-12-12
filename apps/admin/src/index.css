@@ -1,0 +1,29 @@
+@import "tailwindcss";
+
+@layer base {
+  html {
+    background-color: #09090b;
+    color: #f4f4f5;
+    font-family: "Plus Jakarta Sans", system-ui, sans-serif;
+  }
+}
+
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+  #ethereal-printable-invoice,
+  #ethereal-printable-invoice * {
+    visibility: visible !important;
+  }
+  #ethereal-printable-invoice {
+    position: fixed !important;
+    inset: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 16px !important;
+    z-index: 99999 !important;
+    box-shadow: none !important;
+  }
+}

@@ -1,0 +1,9 @@
+# ETHEREAL — Known Bug Log
+
+| ID | Stage | Symptom | Root Cause | Fix & Regression Test | Status |
+|---|---|---|---|---|---|
+| BUG-001 | Stage 1 | Express `app.use('/admin', vite.middlewares)` strips `/admin` prefix causing Vite `base: '/admin/'` mismatch. | Express mounts strip path prefix by default. | Intercept `req.originalUrl.startsWith('/admin')` without stripping prefix before passing to `adminVite.middlewares`. | **Resolved** |
+| BUG-002 | Stage 4–6 | `TS2358` compiler error checking `file instanceof File` against `@cloudflare/workers-types`. | Cloudflare Workers `FormDataEntryValue` union requires structural `Blob` check rather than browser `File` class. | Replaced with `typeof rawFile === 'string' || typeof (rawFile as unknown as Blob).arrayBuffer !== 'function'` in `checkout.ts` and `admin.ts`. | **Resolved** |
+| BUG-003 | Stage 6 | `FOREIGN KEY constraint failed` during `restoreFromBackup` table clear. | `BACKUP_TABLES` listed `media_assets` after `product_images`, causing reverse clear order to delete `media_assets` before `product_images` (`ON DELETE RESTRICT`). | Moved `media_assets` before `products` and `product_images` in `BACKUP_TABLES` (`storage-backup.ts`). Verified in `api-regression.test.ts`. | **Resolved** |
+| BUG-004 | Stage 6 / Live Dev | `GET /admin/` hit an infinite 302 redirect loop in `dev-server.ts`. | `app.get('/admin', ...)` with Express default non-strict routing matched both `/admin` and `/admin/`, redirecting `/admin/` back to itself. | Replaced with exact middleware `if (req.originalUrl === '/admin') return res.redirect(302, '/admin/')`. Verified `200 OK` on `/admin/`. | **Resolved** |
+| BUG-005 | Stage 3 UI | `StorageRetentionBackup.tsx` read `res.outcome.replayedTombstonesCount` instead of `replayedTombstones`. | Property name mismatch with `restoreFromBackup` return object. | Updated UI to `res.outcome.replayedTombstones`. | **Resolved** |

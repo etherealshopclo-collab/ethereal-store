@@ -1,0 +1,65 @@
+name = "ethereal-api"
+main = "apps/api/src/worker.ts"
+compatibility_date = "2025-03-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Daily scheduled retention, aggregate verification, and rolling 7-day backup job
+# 19:00 UTC = 00:00 Asia/Karachi
+[triggers]
+crons = ["0 19 * * *"]
+
+[vars]
+APP_ENV = "development"
+STORE_CURRENCY = "PKR"
+STORE_TIMEZONE = "Asia/Karachi"
+RETENTION_DAYS = "30"
+BACKUP_RETENTION_DAYS = "7"
+ALLOWED_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000"
+
+# Development environment (isolated D1 + R2)
+[env.development]
+name = "ethereal-api-dev"
+[env.development.vars]
+APP_ENV = "development"
+STORE_CURRENCY = "PKR"
+STORE_TIMEZONE = "Asia/Karachi"
+RETENTION_DAYS = "30"
+BACKUP_RETENTION_DAYS = "7"
+
+[[env.development.d1_databases]]
+binding = "DB"
+database_name = "ethereal-db-dev"
+database_id = "REPLACE_WITH_DEV_D1_DATABASE_ID"
+migrations_dir = "apps/api/migrations"
+
+[[env.development.r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "ethereal-media-dev"
+
+[[env.development.r2_buckets]]
+binding = "BACKUP_BUCKET"
+bucket_name = "ethereal-backups-dev"
+
+# Production environment (strictly isolated D1 + R2)
+[env.production]
+name = "ethereal-api-prod"
+[env.production.vars]
+APP_ENV = "production"
+STORE_CURRENCY = "PKR"
+STORE_TIMEZONE = "Asia/Karachi"
+RETENTION_DAYS = "30"
+BACKUP_RETENTION_DAYS = "7"
+
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "ethereal-db-prod"
+database_id = "REPLACE_WITH_PROD_D1_DATABASE_ID"
+migrations_dir = "apps/api/migrations"
+
+[[env.production.r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "ethereal-media-prod"
+
+[[env.production.r2_buckets]]
+binding = "BACKUP_BUCKET"
+bucket_name = "ethereal-backups-prod"

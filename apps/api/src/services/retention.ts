@@ -1,0 +1,325 @@
+import {
+  DEFAULT_RETENTION_DAYS,
+  isOrderRetentionExpired,
+  nowUtcIso,
+} from '@ethereal/shared';
+import type { Env } from '../types.js';
+import { randomHex } from './utils.js';
+
+export interface RetentionPreviewOrder {
+  orderId: string;
+  orderNumber: string;
+  receivedAt: string;
+  retentionEligibleAt: string;
+  paymentStatus: string;
+  hasOpenHold: boolean;
+  ambiguousDate: boolean;
+}
+
+export interface RetentionRunResult {
+  runId: string;
+  mode: 'dry_run' | 'scheduled' | 'manual';
+  status: 'completed' | 'failed';
+  eligibleCount: number;
+  deletedOrdersCount: number;
+  deletedCustomersCount: number;
+  deletedR2Count: number;
+  skippedHoldsCount: number;
+  flaggedAmbiguousCount: number;
+  startedAt: string;
+  completedAt: string;
+  previewOrders: RetentionPreviewOrder[];
+  errorMessage?: string;
+}
+
+export async function runRetentionEngine(
+  env: Env,
+  options: {
+    dryRun: boolean;
+    mode?: 'dry_run' | 'scheduled' | 'manual';
+    nowIso?: string;
+  }
+): Promise<RetentionRunResult> {
+  const startedAt = options.nowIso || nowUtcIso();
+  const retentionDays = Math.max(1, Number(env.RETENTION_DAYS || DEFAULT_RETENTION_DAYS));
+  const mode = options.dryRun ? 'dry_run' : options.mode || 'manual';
+  const runId = `ret-${randomHex(8)}`;
+
+  let eligibleCount = 0;
+  let deletedOrdersCount = 0;
+  let deletedCustomersCount = 0;
+  let deletedR2Count = 0;
+  let skippedHoldsCount = 0;
+  let flaggedAmbiguousCount = 0;
+  const previewOrders: RetentionPreviewOrder[] = [];
+
+  try {
+    // Load orders in bounded sweep; inspect timestamps cleanly
+    const { results: allOrders } = await env.DB.prepare(
+      `SELECT o.id, o.order_number, o.customer_id, o.payment_status, o.payment_proof_media_id,
+              o.received_at, o.retention_eligible_at,
+              (SELECT COUNT(*) FROM order_holds oh WHERE oh.order_id = o.id AND oh.resolved_at IS NULL) AS open_holds_count
+       FROM orders o
+       ORDER BY o.received_at ASC
+       LIMIT 500`
+    ).all<Record<string, unknown>>();
+
+    const eligibleToDelete: Array<{
+      id: string;
+      orderNumber: string;
+      customerId: string | null;
+      proofMediaId: string | null;
+      receivedAt: string;
+      retentionEligibleAt: string;
+    }> = [];
+
+    for (const row of allOrders) {
+      const receivedAt = row.received_at ? String(row.received_at) : '';
+      const eligibleAt = row.retention_eligible_at ? String(row.retention_eligible_at) : '';
+      const receivedMs = Date.parse(receivedAt);
+      const eligibleMs = Date.parse(eligibleAt);
+      const nowMs = Date.parse(startedAt);
+
+      // Flag ambiguous/missing timestamps rather than silently deleting
+      if (!receivedAt || !eligibleAt || Number.isNaN(receivedMs) || Number.isNaN(eligibleMs)) {
+        flaggedAmbiguousCount += 1;
+        previewOrders.push({
+          orderId: String(row.id),
+          orderNumber: String(row.order_number),
+          receivedAt,
+          retentionEligibleAt: eligibleAt,
+          paymentStatus: String(row.payment_status),
+          hasOpenHold: Number(row.open_holds_count ?? 0) > 0,
+          ambiguousDate: true,
+        });
+        continue;
+      }
+
+      // Exact 30-day check anchored strictly to received_at (never delivered_at)
+      const expiredByEligibleCol = eligibleMs <= nowMs;
+      const expiredByReceived = isOrderRetentionExpired(receivedAt, startedAt, retentionDays);
+      if (!expiredByEligibleCol && !expiredByReceived) {
+        continue;
+      }
+
+      const openHolds = Number(row.open_holds_count ?? 0);
+      const pendingPayment = String(row.payment_status) === 'Pending Verification';
+      if (openHolds > 0 || pendingPayment) {
+        skippedHoldsCount += 1;
+        previewOrders.push({
+          orderId: String(row.id),
+          orderNumber: String(row.order_number),
+          receivedAt,
+          retentionEligibleAt: eligibleAt,
+          paymentStatus: String(row.payment_status),
+          hasOpenHold: true,
+          ambiguousDate: false,
+        });
+        continue;
+      }
+
+      eligibleCount += 1;
+      previewOrders.push({
+        orderId: String(row.id),
+        orderNumber: String(row.order_number),
+        receivedAt,
+        retentionEligibleAt: eligibleAt,
+        paymentStatus: String(row.payment_status),
+        hasOpenHold: false,
+        ambiguousDate: false,
+      });
+
+      eligibleToDelete.push({
+        id: String(row.id),
+        orderNumber: String(row.order_number),
+        customerId: row.customer_id ? String(row.customer_id) : null,
+        proofMediaId: row.payment_proof_media_id ? String(row.payment_proof_media_id) : null,
+        receivedAt,
+        retentionEligibleAt: eligibleAt,
+      });
+    }
+
+    if (!options.dryRun && eligibleToDelete.length > 0) {
+      // Process in safe micro-batches of 25 orders
+      const batchSize = 25;
+      const touchedCustomerIds = new Set<string>();
+
+      for (let idx = 0; idx < eligibleToDelete.length; idx += batchSize) {
+        const chunk = eligibleToDelete.slice(idx, idx + batchSize);
+        const stmts: D1PreparedStatement[] = [];
+
+        for (const ord of chunk) {
+          if (ord.customerId) touchedCustomerIds.add(ord.customerId);
+
+          if (ord.proofMediaId) {
+            const mediaRow = await env.DB.prepare(
+              `SELECT id, r2_key FROM media_assets WHERE id = ?`
+            )
+              .bind(ord.proofMediaId)
+              .first<{ id: string; r2_key: string }>();
+
+            if (mediaRow) {
+              await env.MEDIA_BUCKET.delete(mediaRow.r2_key);
+              deletedR2Count += 1;
+              stmts.push(
+                env.DB.prepare(
+                  `INSERT INTO purge_manifest (id, entity_type, entity_id, r2_key, deleted_at, reason)
+                   VALUES (?, 'media_proof', ?, ?, ?, '30_day_order_retention')`
+                ).bind(`pm-${randomHex(8)}`, mediaRow.id, mediaRow.r2_key, startedAt)
+              );
+              stmts.push(env.DB.prepare(`DELETE FROM media_assets WHERE id = ?`).bind(mediaRow.id));
+            }
+          }
+
+          // Record minimal non-identifying tombstone before removing PII
+          stmts.push(
+            env.DB.prepare(
+              `INSERT INTO purge_manifest (id, entity_type, entity_id, r2_key, deleted_at, reason)
+               VALUES (?, 'order', ?, NULL, ?, '30_day_retention_from_received_at')`
+            ).bind(`pm-${randomHex(8)}`, ord.id, startedAt)
+          );
+
+          stmts.push(env.DB.prepare(`DELETE FROM order_items WHERE order_id = ?`).bind(ord.id));
+          stmts.push(env.DB.prepare(`DELETE FROM order_holds WHERE order_id = ?`).bind(ord.id));
+          stmts.push(env.DB.prepare(`DELETE FROM orders WHERE id = ?`).bind(ord.id));
+          deletedOrdersCount += 1;
+        }
+
+        if (stmts.length > 0) {
+          await env.DB.batch(stmts);
+        }
+      }
+
+      // Clean up orphaned customer profiles that no longer have any retained orders
+      for (const customerId of touchedCustomerIds) {
+        const remaining = await env.DB.prepare(
+          `SELECT COUNT(*) AS cnt FROM orders WHERE customer_id = ?`
+        )
+          .bind(customerId)
+          .first<{ cnt: number }>();
+        if (Number(remaining?.cnt ?? 0) === 0) {
+          await env.DB.batch([
+            env.DB.prepare(
+              `INSERT INTO purge_manifest (id, entity_type, entity_id, r2_key, deleted_at, reason)
+               VALUES (?, 'customer', ?, NULL, ?, 'orphaned_after_30_day_order_purge')`
+            ).bind(`pm-${randomHex(8)}`, customerId, startedAt),
+            env.DB.prepare(`DELETE FROM customers WHERE id = ?`).bind(customerId),
+          ]);
+          deletedCustomersCount += 1;
+        }
+      }
+    }
+
+    const completedAt = nowUtcIso();
+    await env.DB.prepare(
+      `INSERT INTO retention_runs (
+        id, mode, status, eligible_count, deleted_orders_count, deleted_customers_count,
+        deleted_r2_count, skipped_holds_count, flagged_ambiguous_count, started_at, completed_at
+      ) VALUES (?, ?, 'completed', ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(
+        runId,
+        mode,
+        eligibleCount,
+        deletedOrdersCount,
+        deletedCustomersCount,
+        deletedR2Count,
+        skippedHoldsCount,
+        flaggedAmbiguousCount,
+        startedAt,
+        completedAt
+      )
+      .run();
+
+    return {
+      runId,
+      mode,
+      status: 'completed',
+      eligibleCount,
+      deletedOrdersCount,
+      deletedCustomersCount,
+      deletedR2Count,
+      skippedHoldsCount,
+      flaggedAmbiguousCount,
+      startedAt,
+      completedAt,
+      previewOrders,
+    };
+  } catch (err) {
+    const completedAt = nowUtcIso();
+    const message = err instanceof Error ? err.message : 'Retention job failed';
+    await env.DB.prepare(
+      `INSERT INTO retention_runs (
+        id, mode, status, eligible_count, deleted_orders_count, deleted_customers_count,
+        deleted_r2_count, skipped_holds_count, flagged_ambiguous_count, error_message, started_at, completed_at
+      ) VALUES (?, ?, 'failed', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(
+        runId,
+        mode,
+        eligibleCount,
+        deletedOrdersCount,
+        deletedCustomersCount,
+        deletedR2Count,
+        skippedHoldsCount,
+        flaggedAmbiguousCount,
+        message,
+        startedAt,
+        completedAt
+      )
+      .run()
+      .catch(() => {});
+
+    return {
+      runId,
+      mode,
+      status: 'failed',
+      eligibleCount,
+      deletedOrdersCount,
+      deletedCustomersCount,
+      deletedR2Count,
+      skippedHoldsCount,
+      flaggedAmbiguousCount,
+      startedAt,
+      completedAt,
+      previewOrders,
+      errorMessage: message,
+    };
+  }
+}
+
+export async function replayPurgeManifest(env: Env): Promise<{ replayedCount: number; cleanedR2Count: number }> {
+  const { results: entries } = await env.DB.prepare(
+    `SELECT entity_type, entity_id, r2_key FROM purge_manifest`
+  ).all<{ entity_type: string; entity_id: string; r2_key: string | null }>();
+
+  let replayedCount = 0;
+  let cleanedR2Count = 0;
+
+  for (const entry of entries) {
+    if (entry.entity_type === 'order') {
+      const exists = await env.DB.prepare(`SELECT id FROM orders WHERE id = ?`)
+        .bind(entry.entity_id)
+        .first<{ id: string }>();
+      if (exists) {
+        await env.DB.batch([
+          env.DB.prepare(`DELETE FROM order_items WHERE order_id = ?`).bind(entry.entity_id),
+          env.DB.prepare(`DELETE FROM order_holds WHERE order_id = ?`).bind(entry.entity_id),
+          env.DB.prepare(`DELETE FROM orders WHERE id = ?`).bind(entry.entity_id),
+        ]);
+        replayedCount += 1;
+      }
+    } else if (entry.entity_type === 'customer') {
+      const res = await env.DB.prepare(`DELETE FROM customers WHERE id = ?`).bind(entry.entity_id).run();
+      if ((res.meta?.changes ?? 0) > 0) replayedCount += 1;
+    } else if (entry.entity_type === 'media_proof') {
+      if (entry.r2_key) {
+        await env.MEDIA_BUCKET.delete(entry.r2_key).catch(() => {});
+        cleanedR2Count += 1;
+      }
+      await env.DB.prepare(`DELETE FROM media_assets WHERE id = ?`).bind(entry.entity_id).run();
+    }
+  }
+
+  return { replayedCount, cleanedR2Count };
+}
