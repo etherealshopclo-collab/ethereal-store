@@ -5,6 +5,7 @@ import {
 } from '@ethereal/shared';
 import type { Env } from '../types.js';
 import { randomHex } from './utils.js';
+import { deletePrivateObjectAllVersions } from './b2-s3.js';
 
 export interface RetentionPreviewOrder {
   orderId: string;
@@ -23,7 +24,7 @@ export interface RetentionRunResult {
   eligibleCount: number;
   deletedOrdersCount: number;
   deletedCustomersCount: number;
-  deletedR2Count: number;
+  deletedStorageCount: number;
   skippedHoldsCount: number;
   flaggedAmbiguousCount: number;
   startedAt: string;
@@ -48,20 +49,24 @@ export async function runRetentionEngine(
   let eligibleCount = 0;
   let deletedOrdersCount = 0;
   let deletedCustomersCount = 0;
-  let deletedR2Count = 0;
+  let deletedStorageCount = 0;
   let skippedHoldsCount = 0;
   let flaggedAmbiguousCount = 0;
   const previewOrders: RetentionPreviewOrder[] = [];
 
   try {
-    // Load orders in bounded sweep; inspect timestamps cleanly
+    // Prioritize unheld orders first so 500+ open holds never starve eligible expired orders
     const { results: allOrders } = await env.DB.prepare(
       `SELECT o.id, o.order_number, o.customer_id, o.payment_status, o.payment_proof_media_id,
               o.received_at, o.retention_eligible_at,
               (SELECT COUNT(*) FROM order_holds oh WHERE oh.order_id = o.id AND oh.resolved_at IS NULL) AS open_holds_count
        FROM orders o
-       ORDER BY o.received_at ASC
-       LIMIT 500`
+       ORDER BY
+         CASE WHEN o.payment_status = 'Pending Verification'
+                OR EXISTS (SELECT 1 FROM order_holds oh WHERE oh.order_id = o.id AND oh.resolved_at IS NULL)
+              THEN 1 ELSE 0 END ASC,
+         o.received_at ASC
+       LIMIT 1000`
     ).all<Record<string, unknown>>();
 
     const eligibleToDelete: Array<{
@@ -153,19 +158,19 @@ export async function runRetentionEngine(
 
           if (ord.proofMediaId) {
             const mediaRow = await env.DB.prepare(
-              `SELECT id, r2_key FROM media_assets WHERE id = ?`
+              `SELECT id, COALESCE(storage_key, r2_key) AS storage_key FROM media_assets WHERE id = ?`
             )
               .bind(ord.proofMediaId)
-              .first<{ id: string; r2_key: string }>();
+              .first<{ id: string; storage_key: string }>();
 
             if (mediaRow) {
-              await env.MEDIA_BUCKET.delete(mediaRow.r2_key);
-              deletedR2Count += 1;
+              await deletePrivateObjectAllVersions(env, mediaRow.storage_key);
+              deletedStorageCount += 1;
               stmts.push(
                 env.DB.prepare(
-                  `INSERT INTO purge_manifest (id, entity_type, entity_id, r2_key, deleted_at, reason)
-                   VALUES (?, 'media_proof', ?, ?, ?, '30_day_order_retention')`
-                ).bind(`pm-${randomHex(8)}`, mediaRow.id, mediaRow.r2_key, startedAt)
+                  `INSERT INTO purge_manifest (id, entity_type, entity_id, r2_key, storage_key, deleted_at, reason)
+                   VALUES (?, 'media_proof', ?, ?, ?, ?, '30_day_order_retention')`
+                ).bind(`pm-${randomHex(8)}`, mediaRow.id, mediaRow.storage_key, mediaRow.storage_key, startedAt)
               );
               stmts.push(env.DB.prepare(`DELETE FROM media_assets WHERE id = ?`).bind(mediaRow.id));
             }
@@ -174,8 +179,8 @@ export async function runRetentionEngine(
           // Record minimal non-identifying tombstone before removing PII
           stmts.push(
             env.DB.prepare(
-              `INSERT INTO purge_manifest (id, entity_type, entity_id, r2_key, deleted_at, reason)
-               VALUES (?, 'order', ?, NULL, ?, '30_day_retention_from_received_at')`
+              `INSERT INTO purge_manifest (id, entity_type, entity_id, r2_key, storage_key, deleted_at, reason)
+               VALUES (?, 'order', ?, NULL, NULL, ?, '30_day_retention_from_received_at')`
             ).bind(`pm-${randomHex(8)}`, ord.id, startedAt)
           );
 
@@ -200,8 +205,8 @@ export async function runRetentionEngine(
         if (Number(remaining?.cnt ?? 0) === 0) {
           await env.DB.batch([
             env.DB.prepare(
-              `INSERT INTO purge_manifest (id, entity_type, entity_id, r2_key, deleted_at, reason)
-               VALUES (?, 'customer', ?, NULL, ?, 'orphaned_after_30_day_order_purge')`
+              `INSERT INTO purge_manifest (id, entity_type, entity_id, r2_key, storage_key, deleted_at, reason)
+               VALUES (?, 'customer', ?, NULL, NULL, ?, 'orphaned_after_30_day_order_purge')`
             ).bind(`pm-${randomHex(8)}`, customerId, startedAt),
             env.DB.prepare(`DELETE FROM customers WHERE id = ?`).bind(customerId),
           ]);
@@ -214,8 +219,8 @@ export async function runRetentionEngine(
     await env.DB.prepare(
       `INSERT INTO retention_runs (
         id, mode, status, eligible_count, deleted_orders_count, deleted_customers_count,
-        deleted_r2_count, skipped_holds_count, flagged_ambiguous_count, started_at, completed_at
-      ) VALUES (?, ?, 'completed', ?, ?, ?, ?, ?, ?, ?, ?)`
+        deleted_r2_count, deleted_storage_count, skipped_holds_count, flagged_ambiguous_count, started_at, completed_at
+      ) VALUES (?, ?, 'completed', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
       .bind(
         runId,
@@ -223,7 +228,8 @@ export async function runRetentionEngine(
         eligibleCount,
         deletedOrdersCount,
         deletedCustomersCount,
-        deletedR2Count,
+        deletedStorageCount,
+        deletedStorageCount,
         skippedHoldsCount,
         flaggedAmbiguousCount,
         startedAt,
@@ -238,7 +244,7 @@ export async function runRetentionEngine(
       eligibleCount,
       deletedOrdersCount,
       deletedCustomersCount,
-      deletedR2Count,
+      deletedStorageCount,
       skippedHoldsCount,
       flaggedAmbiguousCount,
       startedAt,
@@ -251,8 +257,8 @@ export async function runRetentionEngine(
     await env.DB.prepare(
       `INSERT INTO retention_runs (
         id, mode, status, eligible_count, deleted_orders_count, deleted_customers_count,
-        deleted_r2_count, skipped_holds_count, flagged_ambiguous_count, error_message, started_at, completed_at
-      ) VALUES (?, ?, 'failed', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        deleted_r2_count, deleted_storage_count, skipped_holds_count, flagged_ambiguous_count, error_message, started_at, completed_at
+      ) VALUES (?, ?, 'failed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
       .bind(
         runId,
@@ -260,7 +266,8 @@ export async function runRetentionEngine(
         eligibleCount,
         deletedOrdersCount,
         deletedCustomersCount,
-        deletedR2Count,
+        deletedStorageCount,
+        deletedStorageCount,
         skippedHoldsCount,
         flaggedAmbiguousCount,
         message,
@@ -277,7 +284,7 @@ export async function runRetentionEngine(
       eligibleCount,
       deletedOrdersCount,
       deletedCustomersCount,
-      deletedR2Count,
+      deletedStorageCount,
       skippedHoldsCount,
       flaggedAmbiguousCount,
       startedAt,
@@ -288,13 +295,13 @@ export async function runRetentionEngine(
   }
 }
 
-export async function replayPurgeManifest(env: Env): Promise<{ replayedCount: number; cleanedR2Count: number }> {
+export async function replayPurgeManifest(env: Env): Promise<{ replayedCount: number; cleanedStorageCount: number }> {
   const { results: entries } = await env.DB.prepare(
-    `SELECT entity_type, entity_id, r2_key FROM purge_manifest`
-  ).all<{ entity_type: string; entity_id: string; r2_key: string | null }>();
+    `SELECT entity_type, entity_id, COALESCE(storage_key, r2_key) AS storage_key FROM purge_manifest`
+  ).all<{ entity_type: string; entity_id: string; storage_key: string | null }>();
 
   let replayedCount = 0;
-  let cleanedR2Count = 0;
+  let cleanedStorageCount = 0;
 
   for (const entry of entries) {
     if (entry.entity_type === 'order') {
@@ -313,13 +320,13 @@ export async function replayPurgeManifest(env: Env): Promise<{ replayedCount: nu
       const res = await env.DB.prepare(`DELETE FROM customers WHERE id = ?`).bind(entry.entity_id).run();
       if ((res.meta?.changes ?? 0) > 0) replayedCount += 1;
     } else if (entry.entity_type === 'media_proof') {
-      if (entry.r2_key) {
-        await env.MEDIA_BUCKET.delete(entry.r2_key).catch(() => {});
-        cleanedR2Count += 1;
+      if (entry.storage_key) {
+        await deletePrivateObjectAllVersions(env, entry.storage_key).catch(() => {});
+        cleanedStorageCount += 1;
       }
       await env.DB.prepare(`DELETE FROM media_assets WHERE id = ?`).bind(entry.entity_id).run();
     }
   }
 
-  return { replayedCount, cleanedR2Count };
+  return { replayedCount, cleanedStorageCount };
 }

@@ -10,15 +10,20 @@ import type { Env } from '../types.js';
 
 export async function getMediaMap(env: Env): Promise<Record<string, MediaAsset>> {
   const { results } = await env.DB.prepare(
-    `SELECT id, r2_key, url, mime_type, size_bytes, width, height, sha256, alt_text, focal_point, object_fit, mobile_r2_key, mobile_url, created_at, archived_at
+    `SELECT id, COALESCE(storage_key, r2_key) AS resolved_key, url, mime_type, size_bytes, width, height, sha256,
+            alt_text, focal_point, object_fit, mobile_r2_key, mobile_url, storage_provider, cloudinary_public_id,
+            created_at, archived_at
      FROM media_assets WHERE archived_at IS NULL`
   ).all<Record<string, unknown>>();
 
   const map: Record<string, MediaAsset> = {};
   for (const row of results) {
+    const providerRaw = row.storage_provider ? String(row.storage_provider) : 'local';
+    const storageProvider: MediaAsset['storageProvider'] =
+      providerRaw === 'cloudinary' || providerRaw === 'b2_private' ? providerRaw : 'local';
     map[String(row.id)] = {
       id: String(row.id),
-      key: String(row.r2_key),
+      key: String(row.resolved_key),
       url: String(row.url),
       mimeType: String(row.mime_type),
       sizeBytes: Number(row.size_bytes),
@@ -27,9 +32,11 @@ export async function getMediaMap(env: Env): Promise<Record<string, MediaAsset>>
       sha256: String(row.sha256),
       altText: String(row.alt_text ?? ''),
       focalPoint: String(row.focal_point ?? 'center center'),
-      objectFit: (row.object_fit === 'contain' ? 'contain' : 'cover'),
+      objectFit: row.object_fit === 'contain' ? 'contain' : 'cover',
       mobileKey: row.mobile_r2_key ? String(row.mobile_r2_key) : null,
       mobileUrl: row.mobile_url ? String(row.mobile_url) : null,
+      storageProvider,
+      cloudinaryPublicId: row.cloudinary_public_id ? String(row.cloudinary_public_id) : null,
       createdAt: String(row.created_at),
       archivedAt: row.archived_at ? String(row.archived_at) : null,
     };
@@ -57,10 +64,22 @@ export async function listProducts(
      ORDER BY pi.sort_order ASC`
   ).all<Record<string, unknown>>();
 
-  const reviewFilter = options.includeNonPublished ? '' : 'WHERE is_approved = 1';
-  const { results: reviewRows } = await env.DB.prepare(
-    `SELECT * FROM product_reviews ${reviewFilter} ORDER BY created_at DESC`
-  ).all<Record<string, unknown>>();
+  let includeReviews = Boolean(options.includeNonPublished);
+  if (!includeReviews) {
+    const revFlag = await env.DB.prepare(
+      `SELECT enabled FROM feature_flags WHERE key = 'customerReviewsEnabled'`
+    ).first<{ enabled: number }>();
+    includeReviews = Number(revFlag?.enabled ?? 0) === 1;
+  }
+
+  let reviewRows: Array<Record<string, unknown>> = [];
+  if (includeReviews) {
+    const reviewFilter = options.includeNonPublished ? '' : 'WHERE is_approved = 1';
+    const { results } = await env.DB.prepare(
+      `SELECT * FROM product_reviews ${reviewFilter} ORDER BY created_at DESC`
+    ).all<Record<string, unknown>>();
+    reviewRows = results;
+  }
 
   const variantsByProduct = new Map<string, ProductVariant[]>();
   for (const v of variantRows) {
@@ -79,6 +98,26 @@ export async function listProducts(
       isActive: Number(v.is_active) === 1,
     });
     variantsByProduct.set(pid, list);
+  }
+
+  const sizeRank: Record<string, number> = {
+    XS: 1,
+    S: 2,
+    M: 3,
+    L: 4,
+    XL: 5,
+    XXL: 6,
+    '2XL': 6,
+    XXXL: 7,
+    '3XL': 7,
+  };
+  for (const list of variantsByProduct.values()) {
+    list.sort((a, b) => {
+      const ra = sizeRank[a.size.toUpperCase()] ?? 99;
+      const rb = sizeRank[b.size.toUpperCase()] ?? 99;
+      if (ra !== rb) return ra - rb;
+      return a.size.localeCompare(b.size);
+    });
   }
 
   const imagesByProduct = new Map<string, ProductImage[]>();

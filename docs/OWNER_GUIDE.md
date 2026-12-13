@@ -25,7 +25,7 @@ Welcome to the **ETHEREAL Owner Console** (`https://admin.your-domain` or `/admi
 1. Open **8. Website Visual Builder**:
    - Use **Pages & Sections** to reorder sections, toggle visibility on Desktop/Mobile, or add new blocks (Hero, Promo Banner, FAQ, etc.).
    - Click the **Featured Products** section on Home to pick **any published products** (such as replacing `The Blade` or `I Rejected Humanity` with new drops).
-   - Replace Desktop or Mobile **Background Images**, adjust focal points (`center`, `top`, `bottom`), or change `Cover`/`Contain` framing via the **R2 Media Library**.
+   - Replace Desktop or Mobile **Background Images**, adjust focal points (`center`, `top`, `bottom`), or change `Cover`/`Contain` framing via the **Cloudinary Media Library**.
    - Use **Colors & Backgrounds** and **Typography & Layout** to tune theme colors (with automatic WCAG contrast warnings) and grid columns.
 2. Click **Save Draft** and inspect the **Desktop / Mobile Live Preview**. Customers still see the old live site until you click **Publish Live**.
 3. Use **9. Header & Footer**, **10. Pages & Content**, and **12. SEO Settings** to edit menus, social URLs, policy copy, page banners, and SEO meta tags.
@@ -45,7 +45,7 @@ Welcome to the **ETHEREAL Owner Console** (`https://admin.your-domain` or `/admi
 ---
 
 ## 5. 30-Day Data Retention, Holds & Backups
-- **Automatic Deletion**: Every order and guest customer profile is automatically deleted **30 days after the order was received (`received_at`)**, along with its payment proof image in R2.
+- **Automatic Deletion**: Every order and guest customer profile is automatically deleted **30 days after the order was received (`received_at`)**, along with its payment proof image in private **Backblaze B2** storage (including file versions).
 - **Business Data Protected**: Products, variants, published storefront versions, categories, media assets, and anonymous daily/product revenue totals are **never** deleted.
 - **Protecting Specific Orders (Holds)**: If a dispute, pending refund, or verification issue takes longer than 30 days, open the order and add a **Protection Hold** (with reason). Held orders and `Pending Verification` orders are skipped during cleanup until you mark the hold resolved.
 - **Backups & Restore (**19. Backups & Restore**)**:

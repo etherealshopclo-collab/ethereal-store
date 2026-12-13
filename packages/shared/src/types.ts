@@ -20,6 +20,8 @@ export interface MediaAsset {
   objectFit: 'cover' | 'contain';
   mobileKey?: string | null;
   mobileUrl?: string | null;
+  storageProvider?: 'cloudinary' | 'b2_private' | 'local';
+  cloudinaryPublicId?: string | null;
   createdAt: string;
   archivedAt?: string | null;
 }
@@ -426,10 +428,20 @@ export interface StorageReport {
   d1VerifiedLimitMb: number | null;
   d1LimitNote: string;
   d1WarningLevel: 'normal' | 'monitor' | 'warning' | 'review' | 'strong_warning' | 'critical' | 'emergency';
-  r2EstimatedBytes: number;
-  r2EstimatedGb: number;
-  r2VerifiedLimitGb: number | null;
-  r2WarningLevel: 'normal' | 'warning' | 'strong_warning' | 'critical';
+  mediaProvider: 'cloudinary' | 'local_parity';
+  mediaAssetsCount: number;
+  mediaEstimatedBytes: number;
+  mediaEstimatedMb: number;
+  mediaLimitNote: string;
+  b2BucketName: string;
+  b2Configured: boolean;
+  b2EstimatedBytes: number;
+  b2EstimatedMb: number;
+  b2VerifiedLimitMb: number | null;
+  b2WarningLevel: 'normal' | 'warning' | 'strong_warning' | 'critical';
+  b2LimitNote: string;
+  b2BackupsCount: number;
+  b2ProofsCount: number;
   safeModeActive: boolean;
   lastCheckedAt: string;
   tableCounts: Record<string, number>;

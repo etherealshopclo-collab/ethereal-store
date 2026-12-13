@@ -23,13 +23,73 @@ export function ProductDetailPage() {
     setActiveImageIdx(0);
     setQty(1);
     setAddedBanner(false);
-    if (product) {
-      document.title = product.seoTitle || `${product.name} — ETHEREAL`;
-      const firstAvailable =
-        product.variants.find((v) => v.isActive && v.stock > 0) ?? product.variants[0];
-      setSelectedVariantId(firstAvailable?.id || '');
+    if (!product) return;
+
+    const title = product.seoTitle || `${product.name} — ETHEREAL`;
+    const description =
+      product.seoDescription ||
+      product.description ||
+      `${product.name} — 240 GSM oversized gothic streetwear from ETHEREAL Karachi.`;
+    document.title = title;
+
+    const setMeta = (selector: string, content: string) => {
+      const el = document.querySelector(selector);
+      if (el) el.setAttribute('content', content);
+    };
+    setMeta('meta[name="description"]', description);
+    setMeta('meta[property="og:title"]', title);
+    setMeta('meta[property="og:description"]', description);
+
+    const firstAvailable =
+      product.variants.find((v) => v.isActive && v.stock > 0) ?? product.variants[0];
+    setSelectedVariantId(firstAvailable?.id || '');
+
+    const totalStock = product.variants.reduce((sum, v) => sum + (v.isActive ? v.stock : 0), 0);
+    const unitPkr = Math.round(
+      effectiveUnitPricePaisa(product.pricePaisa, product.salePricePaisa) / 100
+    );
+    const approved = bundle.featureFlags.customerReviewsEnabled
+      ? product.reviews.filter((r) => r.isApproved)
+      : [];
+    const schema: Record<string, unknown> = {
+      '@context': 'https://schema.org',
+      '@type': 'Product',
+      name: product.name,
+      description,
+      sku: product.sku,
+      brand: { '@type': 'Brand', name: 'ETHEREAL' },
+      offers: {
+        '@type': 'Offer',
+        priceCurrency: 'PKR',
+        price: String(unitPkr),
+        availability: totalStock > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+      },
+    };
+    if (product.images[0]?.url) {
+      schema.image = [product.images[0].url];
     }
-  }, [product]);
+    if (approved.length > 0) {
+      const avg = approved.reduce((s, r) => s + r.rating, 0) / approved.length;
+      schema.aggregateRating = {
+        '@type': 'AggregateRating',
+        ratingValue: avg.toFixed(1),
+        reviewCount: approved.length,
+      };
+    }
+
+    let script = document.getElementById('ethereal-product-jsonld') as HTMLScriptElement | null;
+    if (!script) {
+      script = document.createElement('script');
+      script.id = 'ethereal-product-jsonld';
+      script.type = 'application/ld+json';
+      document.head.appendChild(script);
+    }
+    script.textContent = JSON.stringify(schema);
+
+    return () => {
+      document.getElementById('ethereal-product-jsonld')?.remove();
+    };
+  }, [product, bundle.featureFlags.customerReviewsEnabled]);
 
   const bgDesktop = resolveMediaUrl(pdpPage.bannerMediaId, false);
   const bgMobile = resolveMediaUrl(pdpPage.bannerMobileMediaId || pdpPage.bannerMediaId, true);

@@ -19,19 +19,27 @@ import { runRetentionEngine } from './services/retention.js';
 import { createEncryptedBackup } from './services/storage-backup.js';
 import { createAdminRoutes } from './routes/admin.js';
 
+import { SEED_MEDIA_SPECS } from './seed-assets.js';
+
 export function createApiApp() {
   const app = new Hono<{ Bindings: Env }>();
 
   app.use('*', async (c, next) => {
     const allowed = (c.env.ALLOWED_ORIGINS || 'http://localhost:3000')
       .split(',')
-      .map((s) => s.trim())
+      .map((s) => s.trim().replace(/\/$/, ''))
       .filter(Boolean);
+    const isProd = c.env.APP_ENV === 'production';
 
     const corsMiddleware = cors({
       origin: (origin) => {
         if (!origin) return allowed[0] || '';
-        if (allowed.includes(origin) || origin.endsWith('.run.app') || origin.endsWith('.pages.dev')) {
+        const normalized = origin.trim().replace(/\/$/, '');
+        if (allowed.includes(normalized)) {
+          return origin;
+        }
+        // Only allow AI Studio dev preview origins in non-production environments
+        if (!isProd && (normalized.endsWith('.run.app') || normalized.startsWith('http://localhost:') || normalized.startsWith('http://127.0.0.1:'))) {
           return origin;
         }
         return '';
@@ -69,7 +77,7 @@ export function createApiApp() {
     });
   });
 
-  // Public R2 media object delivery route (strictly blocks private proofs/)
+  // Local/Seed media delivery route (Cloudinary hosts production uploaded images; strictly blocks proofs/)
   app.get('/api/media/object/*', async (c) => {
     await ensureSeeded(c.env);
     const rawKey = c.req.path.replace(/^\/api\/media\/object\//, '');
@@ -78,21 +86,27 @@ export function createApiApp() {
       return c.json({ error: 'Not found' }, 404);
     }
 
-    const obj = await c.env.MEDIA_BUCKET.get(key);
-    if (!obj) {
-      return c.json({ error: 'Asset not found' }, 404);
+    if (c.env.LOCAL_MEDIA_STORE) {
+      const obj = await c.env.LOCAL_MEDIA_STORE.get(key);
+      if (obj) {
+        const headers = new Headers();
+        headers.set('content-type', obj.contentType || 'application/octet-stream');
+        headers.set('cache-control', 'public, max-age=3600');
+        return new Response(obj.body as unknown as BodyInit, { headers });
+      }
     }
 
-    const headers = new Headers();
-    obj.writeHttpMetadata(headers);
-    if (!headers.get('content-type')) {
-      if (key.endsWith('.svg')) headers.set('content-type', 'image/svg+xml');
-      else if (key.endsWith('.png')) headers.set('content-type', 'image/png');
-      else if (key.endsWith('.webp')) headers.set('content-type', 'image/webp');
-      else if (key.endsWith('.jpg') || key.endsWith('.jpeg')) headers.set('content-type', 'image/jpeg');
+    const seedAsset = SEED_MEDIA_SPECS.find((s) => s.r2Key === key);
+    if (seedAsset) {
+      return new Response(seedAsset.svg, {
+        headers: {
+          'content-type': 'image/svg+xml; charset=utf-8',
+          'cache-control': 'public, max-age=86400',
+        },
+      });
     }
-    headers.set('cache-control', 'public, max-age=3600');
-    return new Response(obj.body, { headers });
+
+    return c.json({ error: 'Asset not found' }, 404);
   });
 
   // Public storefront bootstrap: serves published bundle unless authorized Admin/previewToken requests draft

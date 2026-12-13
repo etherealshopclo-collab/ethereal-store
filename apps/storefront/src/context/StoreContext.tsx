@@ -78,7 +78,16 @@ const FALLBACK_BUNDLE: SiteBundle = {
 };
 
 const CART_STORAGE_KEY = 'ethereal_cart_v1';
-const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) || '/api';
+const API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '/api').replace(/\/$/, '');
+
+export function resolveAssetUrl(url: string | null | undefined): string {
+  if (!url) return '';
+  if (url.startsWith('/api/') && /^https?:\/\//i.test(API_BASE)) {
+    const apiRoot = API_BASE.replace(/\/api$/, '');
+    return `${apiRoot}${url}`;
+  }
+  return url;
+}
 
 const StoreContext = createContext<StoreContextValue | null>(null);
 
@@ -229,8 +238,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!mediaId) return null;
       const asset = bundle.mediaMap[mediaId];
       if (!asset) return null;
-      if (mobile && asset.mobileUrl) return asset.mobileUrl;
-      return asset.url;
+      if (mobile && asset.mobileUrl) return resolveAssetUrl(asset.mobileUrl);
+      return resolveAssetUrl(asset.url);
     },
     [bundle.mediaMap]
   );

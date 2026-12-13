@@ -87,4 +87,15 @@ Inspected all four attached PNG references individually against visible layout, 
 - **Desktop (`1440px`)**: Exact grid columns, card aspect ratios, and spacing matching the 4 reference images.
 - **Tablet (`768px`)**: Shop collapses cleanly to 2 columns; PDP & Cart adapt without horizontal scrolling or clipped labels.
 - **Mobile (`390px`)**: Hamburger drawer menu (`≡`) reveals all links cleanly; Cart rows adapt into readable stacked cards; Checkout buttons remain reachable above mobile keyboard.
-- **Media Replacement & Fallbacks**: Every background, banner, logo, icon, and product photo loads from R2/media settings with focal point + mobile/desktop variants and graceful fallback containers if missing.
+- **Media Replacement & Fallbacks**: Every background, banner, logo, icon, and product photo loads from Cloudinary (in production) or local dev media storage with focal point, mobile/desktop variants, and bundled geometric gothic vector fallbacks if unuploaded.
+
+---
+
+## 5. Browser Visual QA Notes (`playwright-cli`, Chromium)
+- **Desktop (`1440×900`)**:
+  - **Home (`/`)**: Full-bleed dark backdrop, left-aligned star mark + `ETHEREAL / STREETWEAR BUILT DIFFERENT.`, `SHOP NOW →`, hairline `WEAR THE DARKNESS`, centered 2-up featured cards (`The Blade`, `I Rejected Humanity`), 3-column trust strip, and footer match reference proportions cleanly with `0` broken images and `0` horizontal overflow.
+  - **Shop (`/shop`)**: Dark hero banner, right-aligned `Home / Shop` breadcrumb, and 4-column desktop grid matching the 8-card layout.
+  - **Product Detail (`/product/i-rejected-humanity`)**: Framed 2-column PDP with square gallery + 3 bottom thumbnails, serif price, real-only approved review display (never hardcoded fake counts), 4 spec lines, `S/M/L/XL` size radios, qty stepper, high-contrast `ADD TO CART`, and outlined `BUY NOW`.
+  - **Cart, Checkout, Confirmation & Track Order**: Verified end-to-end guest COD order (`ETH-8618-2363`, Karachi Rs. 250 delivery, `Rs. 2,050` total) and privacy-preserving Track Order lookup.
+- **Mobile (`390×844`)**: Verified `0` horizontal overflow on Home and Shop, crisp single-column card stacking, and accessible hamburger navigation toggle.
+

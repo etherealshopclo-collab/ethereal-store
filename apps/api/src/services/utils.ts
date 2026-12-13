@@ -63,8 +63,20 @@ export async function verifyPbkdf2(password: string, expectedHash: string, salt:
   return constantTimeEqual(hash, expectedHash);
 }
 
+export function getRequiredBackupKey(env: Env): string {
+  const key = (env.BACKUP_ENCRYPTION_KEY || '').trim();
+  if (key) return key;
+  if (env.APP_ENV === 'production') {
+    throw new Error('BACKUP_ENCRYPTION_KEY is missing in production Worker secrets.');
+  }
+  return env.SESSION_SECRET || 'ethereal-dev-backup-key';
+}
+
 async function getAesGcmKey(secretMaterial: string): Promise<CryptoKey> {
-  const raw = await crypto.subtle.digest('SHA-256', encoder.encode(secretMaterial || 'ethereal-fallback-dev-key'));
+  if (!secretMaterial || !secretMaterial.trim()) {
+    throw new Error('Encryption key material is required.');
+  }
+  const raw = await crypto.subtle.digest('SHA-256', encoder.encode(secretMaterial));
   return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
 }
 
@@ -293,8 +305,17 @@ export function resetRateLimitsForTest(): void {
   rateBuckets.clear();
 }
 
+function resolvePreviewSecret(env: Env): string {
+  const secret = (env.SESSION_SECRET || env.BACKUP_ENCRYPTION_KEY || '').trim();
+  if (secret) return secret;
+  if (env.APP_ENV === 'production') {
+    throw new Error('SESSION_SECRET is required in production.');
+  }
+  return 'ethereal-dev-ephemeral-secret';
+}
+
 export async function createDraftPreviewToken(env: Env): Promise<string> {
-  const secret = env.SESSION_SECRET || env.BACKUP_ENCRYPTION_KEY || 'ethereal-dev-ephemeral-secret';
+  const secret = resolvePreviewSecret(env);
   const exp = Date.now() + 2 * 3600 * 1000;
   const sig = (await sha256Hex(`draft-preview:${exp}:${secret}`)).slice(0, 32);
   return `${exp}.${sig}`;
@@ -305,7 +326,7 @@ export async function verifyDraftPreviewToken(env: Env, token: string | undefine
   const [expStr, sig] = token.split('.');
   const exp = Number(expStr);
   if (!expStr || !sig || !Number.isFinite(exp) || exp < Date.now()) return false;
-  const secret = env.SESSION_SECRET || env.BACKUP_ENCRYPTION_KEY || 'ethereal-dev-ephemeral-secret';
+  const secret = resolvePreviewSecret(env);
   const expected = (await sha256Hex(`draft-preview:${exp}:${secret}`)).slice(0, 32);
   return constantTimeEqual(sig, expected);
 }

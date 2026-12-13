@@ -19,6 +19,7 @@ import {
   randomHex,
   sha256Hex,
 } from './utils.js';
+import { putPrivateObject } from './b2-s3.js';
 
 export async function validateCouponHandler(c: Context<{ Bindings: Env }>) {
   const body = (await c.req.json().catch(() => ({}))) as {
@@ -93,16 +94,25 @@ export async function uploadPaymentProofHandler(c: Context<{ Bindings: Env }>) {
   const now = nowUtcIso();
   const adminReadUrl = `/api/admin/media/proof/${id}`;
 
-  await c.env.MEDIA_BUCKET.put(key, buffer, {
-    httpMetadata: { contentType: detectedMime },
-    customMetadata: { kind: 'payment_proof' },
-  });
+  try {
+    await putPrivateObject(c.env, {
+      key,
+      body: buffer,
+      contentType: detectedMime,
+      metadata: { kind: 'payment_proof' },
+    });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : 'Private proof storage unavailable.' },
+      503
+    );
+  }
 
   await c.env.DB.prepare(
-    `INSERT INTO media_assets (id, r2_key, url, mime_type, size_bytes, width, height, sha256, alt_text, focal_point, object_fit, created_at)
-     VALUES (?, ?, ?, ?, ?, 0, 0, ?, 'Order payment proof', 'center center', 'contain', ?)`
+    `INSERT INTO media_assets (id, r2_key, storage_key, storage_provider, url, mime_type, size_bytes, width, height, sha256, alt_text, focal_point, object_fit, created_at)
+     VALUES (?, ?, ?, 'b2_private', ?, ?, ?, 0, 0, ?, 'Order payment proof', 'center center', 'contain', ?)`
   )
-    .bind(id, key, adminReadUrl, detectedMime, buffer.byteLength, hash, now)
+    .bind(id, key, key, adminReadUrl, detectedMime, buffer.byteLength, hash, now)
     .run();
 
   return c.json({ mediaAssetId: id, sizeBytes: buffer.byteLength });
@@ -497,7 +507,7 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
       totals.deliveryPaisa,
       totals.totalPaisa,
       couponCode,
-      '2026-v1-no-returns',
+      returnsWorkflowEnabled ? '2026-v1-returns-enabled' : '2026-v1-no-returns',
       duplicateWarning,
       now,
       retentionEligibleAt

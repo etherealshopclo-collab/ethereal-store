@@ -11,7 +11,7 @@ export interface AdminUser {
   reauthVerifiedAt: string | null;
 }
 
-export const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) || '/api';
+export const API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '/api').replace(/\/$/, '');
 
 // Held strictly in JS memory (never localStorage/sessionStorage) alongside HttpOnly cookie
 let memoryToken: string | null = null;
@@ -81,4 +81,13 @@ export function buildStorefrontUrl(pathWithQuery: string): string {
     return `${configured.replace(/\/$/, '')}${pathWithQuery}`;
   }
   return pathWithQuery;
+}
+
+export function resolveAdminMediaUrl(url: string | null | undefined): string {
+  if (!url) return '';
+  if (url.startsWith('/api/') && /^https?:\/\//i.test(API_BASE)) {
+    const apiRoot = API_BASE.replace(/\/api$/, '');
+    return `${apiRoot}${url}`;
+  }
+  return url;
 }

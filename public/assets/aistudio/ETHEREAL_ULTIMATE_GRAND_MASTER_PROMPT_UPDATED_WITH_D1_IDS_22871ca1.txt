@@ -1,0 +1,1926 @@
+
+===============================================================================
+ETHEREAL — AUTHORITATIVE FINAL INFRASTRUCTURE, CREDENTIALS & EXECUTION AMENDMENT
+This amendment is part of the same master prompt and takes precedence over any
+conflicting older instruction in the base specification below.
+===============================================================================
+
+SECURITY INCIDENT — CREDENTIALS SHARED IN CHAT (MANDATORY BEFORE USE)
+The owner supplied Cloudinary API credentials, Backblaze B2 application keys,
+and Development/Production application secrets in a chat message. Treat every
+shared secret/key as compromised and DO NOT use, copy, print, or embed those
+values in this prompt, source code, .env files, GitHub, logs, screenshots, or
+AI reports. Revoke/rotate the Cloudinary API Secret, both B2 application keys,
+and all six environment secrets (SESSION_SECRET, BACKUP_ENCRYPTION_KEY, and
+OWNER_BOOTSTRAP_SECRET for Development and Production). Create fresh, separate
+values for each environment. Enter replacements directly into the appropriate
+Cloudflare Worker secret store, never into AI Studio chat. Verify the backup
+encryption algorithm, key length, and encoding in the actual code before
+generating replacement BACKUP_ENCRYPTION_KEY values. The Cloudinary API Key
+and Cloud Name are identifiers/configuration, but verify them in the account;
+keep the API Secret private. Do not claim rotation is complete until verified.
+
+READ THIS FIRST — IMPORTANT AUTHORITY / VERSION RULE
+1. Read this entire TXT file from beginning to end before editing code.
+2. This file contains:
+   A. This authoritative amendment with the latest infrastructure decisions,
+      exact known configuration values, credential names and fill-in fields.
+   B. The earlier complete ETHEREAL product, design, business, admin, security,
+      retention, testing and handover specification, preserved below.
+3. If any older prompt, chat message, generated code comment, README, .env file,
+   handover file or earlier AI instruction conflicts with this document, follow
+   THIS document. The latest decisions in this amendment override older values.
+4. Do not reuse an old secret merely because it appears in chat history, a
+   previous prompt, an old .env file, a preview environment, or source code.
+   The credential fields below are the authoritative source for this run.
+5. Do not print, echo, summarize, expose, commit, log or place any secret in
+   frontend code, browser bundles, screenshots, public documentation, GitHub,
+   build logs or AI-generated reports.
+6. Never invent credentials, IDs, URLs, callback URLs, API responses, test
+   results, deployed services or completed setup. Use [NOT PROVIDED — MUST
+   VERIFY] where an actual value is not available.
+7. The owner is a beginner. Give concise, exact instructions only when an
+   owner action is genuinely required. Do not repeatedly ask for decisions
+   already finalized below.
+8. Do not discard or rebuild existing work. First audit the actual current
+   Google AI Studio project, connected repository, branches, files, services,
+   databases, deployments and previous implementation. Preserve working code
+   and data. Make focused changes and checkpoint them.
+
+===============================================================================
+A. FINAL APPROVED TECHNICAL ARCHITECTURE — LATEST DECISION
+===============================================================================
+
+Use this architecture, subject to auditing the existing project and verifying
+current provider compatibility:
+
+- Frontend: React + TypeScript.
+- Storefront: separate responsive customer-facing web application.
+- Admin: separate responsive owner-only web application.
+- Backend: Cloudflare Workers API.
+- Structured database: Cloudflare D1.
+- Storefront hosting: Cloudflare Pages (or the existing compatible Cloudflare
+  deployment arrangement if already correctly configured; do not migrate
+  hosting architecture without a documented technical reason and owner approval).
+- Admin hosting: separate Cloudflare Pages project.
+- Source control: GitHub.
+- Media storage: CLOUDINARY. This replaces the earlier R2 media-storage plan.
+- Private backup/object storage: BACKBLAZE B2 using its S3-compatible API.
+  This replaces the earlier R2 backup-storage plan.
+- Cloudflare R2 is NOT part of the approved target architecture. Do not create
+  new R2 buckets, bindings, dependencies or paid R2 resources. Remove R2 code
+  dependencies safely after auditing and replacing them. Do not delete any
+  existing R2 bucket, object or data unless the owner explicitly approves after
+  migration and verification.
+- Do not introduce Firebase, Supabase, a second database, or unrelated storage
+  providers into this ETHEREAL architecture.
+- No native Android app, APK, Windows EXE or customer-facing member app is
+  required. Build responsive websites only.
+- Keep the project free-tier-first. No paid plans, paid add-ons, paid APIs,
+  paid upgrades, automatic billing changes or purchases without the owner's
+  explicit approval. Verify current provider limits and billing terms before
+  production use; never promise unlimited free usage.
+
+Provider responsibilities:
+1. Cloudflare D1: structured application records and transactional business data.
+2. Cloudflare Workers: trusted backend, authorization, validation, APIs,
+   checkout, payment verification, publishing, storage integrations, backup
+   orchestration and scheduled jobs where supported.
+3. Cloudinary: product photos, product galleries, logo variants, favicon,
+   homepage hero/banner media, page-builder imagery and other public website
+   media. Use secure server-signed uploads or another safe backend-mediated
+   upload flow. Never expose CLOUDINARY_API_SECRET to the browser.
+4. Backblaze B2: private encrypted database backups, backup manifests,
+   checksums and recovery artifacts. Use the S3-compatible API with private
+   buckets and least-privilege application keys. Never make backup buckets
+   public.
+5. GitHub: source code, reviewed changes and project checkpoints. It is not
+   the live database or media/backup store.
+
+Cloudinary and Backblaze are different services with different jobs:
+Cloudinary is for website media; B2 is for private backups. Do not store
+sensitive database backups in a public Cloudinary media delivery flow.
+
+===============================================================================
+B. EXACT KNOWN PROJECT / PROVIDER CONFIGURATION
+===============================================================================
+
+These are the known values agreed or read from the user's provider dashboard.
+Use them as provided, but verify in the actual account before relying on them.
+
+PROJECT / BUSINESS:
+- Project/brand: ETHEREAL
+- Instagram: @ethere4l.clo
+- Business location: Karachi, Pakistan
+- Currency: PKR
+- Timezone: Asia/Karachi
+- Country: Pakistan
+- Google Cloud project ID: ethereal-d8f2f
+- Worker target name: ethereal-api
+- Storefront Pages project target name: ethereal-storefront
+- Admin Pages project target name: ethereal-admin
+- D1 development database target name: ethereal-db-dev
+- D1 production database target name: ethereal-db-prod
+
+CLOUDFLARE:
+- Account: existing owner account; inspect it, do not assume resources exist.
+- D1 Development database ID (owner-provided):
+  4c6e6635-f35b-4b66-919a-b0c0c3587aa0
+- D1 Production database ID (owner-provided):
+  56a2160b-74b6-45f9-80e3-5cd50df11e0e
+- Verify both IDs against the actual Cloudflare D1 dashboard and confirm that
+  each ID is attached to the correct database name before running migrations,
+  reads, writes, backups or deployments. Never swap Development and Production.
+- Actual Worker URL: NOT PROVIDED until verified.
+- Actual Storefront URL: NOT PROVIDED until verified.
+- Actual Admin URL: NOT PROVIDED until verified.
+- Actual GitHub repository URLs/names: inspect connected GitHub account and
+  current AI Studio project; do not create duplicate repositories blindly.
+- Existing branches, project folder layout and current deployment status:
+  inspect before changing.
+
+CLOUDINARY:
+- Cloud Name reported by owner: cslaqsdf
+- Verify this value against the actual Cloudinary account before use.
+- API Key: owner must fill below.
+- API Secret: owner must fill below; secret, never expose.
+- Cloudinary account free-tier limits/credits are not a guaranteed fixed GB
+  quota. Verify current account dashboard usage and terms before production.
+
+BACKBLAZE B2 — VALUES READ FROM OWNER'S BUCKET SCREENSHOT:
+Development:
+- Bucket name: ethereal-backups-dev
+- Bucket ID: cf812d8b0a9b6fb5a3210f12
+- Bucket type: Private
+- Region: eu-central-003
+- S3 endpoint host: s3.eu-central-003.backblazeb2.com
+- S3 endpoint URL: https://s3.eu-central-003.backblazeb2.com
+- Encryption shown by dashboard: Enabled
+- File lifecycle shown: Keep all versions
+
+Production:
+- Bucket name: ethereal-backups-prod
+- Bucket ID: 9fb10d0b0abb6fb5a3210f12
+- Bucket type: Private
+- Region: eu-central-003
+- S3 endpoint host: s3.eu-central-003.backblazeb2.com
+- S3 endpoint URL: https://s3.eu-central-003.backblazeb2.com
+- Encryption shown by dashboard: Enabled
+- File lifecycle shown: Keep all versions
+
+B2 IMPORTANT IMPLEMENTATION NOTES:
+- Both buckets are private and their dashboard encryption status is Enabled.
+  Keep the current provider setting; do not invent a missing encryption toggle.
+- Provider-side encryption being enabled is NOT a substitute for application-
+  level backup encryption. The application must encrypt backup payloads before
+  upload using BACKUP_ENCRYPTION_KEY, and must verify integrity after download
+  and before restore.
+- B2 bucket IDs are identifiers, not application credentials.
+- The B2 Key ID and Application Key secret are separate values and must be
+  stored independently for each environment.
+- Do NOT use the Master Application Key for the application. Use separate
+  restricted application keys, each restricted to its corresponding bucket.
+  Any B2 application keys previously shared in chat must first be revoked;
+  create fresh restricted keys after reviewing the actual backup workflow.
+- The application may need list/read/write/delete capabilities for its backup
+  workflow and 7-day cleanup. Audit the actual implemented B2 operations and
+  choose the minimum capabilities that support upload, list, verify, restore
+  and retention deletion. Do not blindly assume Read/Write alone is enough if
+  deletion is required. Do not grant access to all buckets unless technically
+  unavoidable and explicitly justified.
+- Do not delete either bucket or change lifecycle settings without owner
+  approval.
+- "Keep all versions" is the observed current bucket setting. Implement the
+  application's 7-day backup retention policy explicitly and safely; do not
+  assume bucket lifecycle currently enforces it.
+
+===============================================================================
+C. ENVIRONMENT VARIABLES — AUTHORITATIVE CONFIGURATION REGISTER
+===============================================================================
+
+Use separate Development and Production values. Never reuse secrets across
+environments. Never put secrets in VITE_ variables or client-side bundles.
+
+NON-SECRET / CONFIGURATION VALUES:
+
+APP_ENV
+- Development: development
+- Production: production
+
+STORE_CURRENCY
+- Development: PKR
+- Production: PKR
+
+STORE_TIMEZONE
+- Development: Asia/Karachi
+- Production: Asia/Karachi
+
+RETENTION_DAYS
+- Development: 30
+- Production: 30
+
+BACKUP_RETENTION_DAYS
+- Development: 7
+- Production: 7
+
+VITE_API_BASE_URL
+- Development: /api (unless verified routing requires a different same-origin
+  path; document any change)
+- Production: /api (unless verified routing requires a different same-origin
+  path; document any change)
+
+ALLOWED_ORIGINS
+- Development: use only actual verified local preview/development origins and
+  the actual AI Studio preview origin required by the current project.
+- Production: use only the actual verified Storefront and Admin origins.
+- Do not use wildcard "*" for credentialed requests.
+- Do not invent origins. Populate after inspecting actual URLs.
+
+VITE_STOREFRONT_URL
+- Development: actual verified development storefront URL or local equivalent.
+- Production: actual verified production storefront URL.
+- Required by Admin build only if the existing implementation genuinely needs it.
+- This is public configuration, not a secret.
+
+VITE_BASE_PATH
+- Development: inspect current Admin routing/preview configuration.
+- Production: "/" for a standalone Admin deployment unless actual verified
+  routing requires otherwise.
+- Do not guess; test direct navigation and refresh on nested routes.
+
+CLOUDFLARE D1:
+- D1_DATABASE_NAME_DEV=ethereal-db-dev
+- D1_DATABASE_ID_DEV=[FILL FROM CLOUDFLARE DASHBOARD — DO NOT GUESS]
+- D1_DATABASE_NAME_PROD=ethereal-db-prod
+- D1_DATABASE_ID_PROD=[FILL FROM CLOUDFLARE DASHBOARD — DO NOT GUESS]
+- Use separate Worker D1 bindings for dev and production. The exact binding
+  variable names must match the actual Worker code and wrangler configuration.
+- Do not connect development builds to production D1.
+
+CLOUDINARY:
+- CLOUDINARY_CLOUD_NAME=cslaqsdf [VERIFY IN CLOUDINARY DASHBOARD]
+- CLOUDINARY_API_KEY=[OWNER: FILL SECRET/KEY VALUE]
+- CLOUDINARY_API_SECRET=[OWNER: FILL PRIVATE SECRET — NEVER DISPLAY]
+- If the application uses a CLOUDINARY_URL variable, it must be assembled
+  server-side only and must never be exposed to the frontend. Prefer separate
+  named variables if that is the established code pattern.
+
+BACKBLAZE B2 — DEVELOPMENT:
+- B2_DEV_BUCKET_NAME=ethereal-backups-dev
+- B2_DEV_BUCKET_ID=cf812d8b0a9b6fb5a3210f12
+- B2_DEV_REGION=eu-central-003
+- B2_DEV_ENDPOINT=https://s3.eu-central-003.backblazeb2.com
+- B2_DEV_KEY_ID=[OWNER: FILL RESTRICTED DEVELOPMENT KEY ID]
+- B2_DEV_APPLICATION_KEY=[OWNER: FILL PRIVATE DEVELOPMENT APPLICATION KEY]
+
+BACKBLAZE B2 — PRODUCTION:
+- B2_PROD_BUCKET_NAME=ethereal-backups-prod
+- B2_PROD_BUCKET_ID=9fb10d0b0abb6fb5a3210f12
+- B2_PROD_REGION=eu-central-003
+- B2_PROD_ENDPOINT=https://s3.eu-central-003.backblazeb2.com
+- B2_PROD_KEY_ID=[OWNER: FILL RESTRICTED PRODUCTION KEY ID]
+- B2_PROD_APPLICATION_KEY=[OWNER: FILL PRIVATE PRODUCTION APPLICATION KEY]
+
+SECURITY SECRETS — MUST BE DIFFERENT FOR DEV AND PROD:
+- DEV_SESSION_SECRET=[OWNER: FILL UNIQUE RANDOM SECRET]
+- PROD_SESSION_SECRET=[OWNER: FILL DIFFERENT UNIQUE RANDOM SECRET]
+- DEV_BACKUP_ENCRYPTION_KEY=[OWNER: FILL KEY IN EXACT FORMAT REQUIRED BY AUDITED CODE]
+- PROD_BACKUP_ENCRYPTION_KEY=[OWNER: FILL DIFFERENT KEY IN EXACT FORMAT REQUIRED BY AUDITED CODE]
+- DEV_OWNER_BOOTSTRAP_SECRET=[OWNER: FILL UNIQUE RANDOM SECRET]
+- PROD_OWNER_BOOTSTRAP_SECRET=[OWNER: FILL DIFFERENT UNIQUE RANDOM SECRET]
+
+CRITICAL BACKUP KEY RULE:
+Before accepting BACKUP_ENCRYPTION_KEY, inspect the actual encryption and restore
+implementation. Determine algorithm, exact key length, encoding (hex/Base64/raw),
+nonce/IV handling, authentication tag handling, key derivation if any, and
+whether old backups require the original key. Do not assume a format from a
+previous assistant message. The key must be generated using a cryptographically
+secure random number generator. If the implementation requires 32 random bytes,
+use exactly 32 random bytes and encode them in the exact format expected by the
+code. Preserve the key securely. Never silently rotate it. Never print it.
+
+GOOGLE OAUTH — OPTIONAL UNTIL ACTUAL DEPLOYMENT URLS ARE VERIFIED:
+- GOOGLE_CLOUD_PROJECT_ID=ethereal-d8f2f
+- GOOGLE_CLIENT_ID=179324760838-8lgnfvcj3ndieth09b0t8g1r8u0aeve7.apps.googleusercontent.com  [READ FROM OWNER SCREENSHOT; VERIFY CHARACTER-BY-CHARACTER IN GOOGLE CLOUD CONSOLE]
+- GOOGLE_CLIENT_SECRET=[NOT INCLUDED: owner also pasted the Google Client Secret directly into chat on 2026-12-13. Treat that exact credential as compromised. Revoke/rotate it in Google Cloud Console, then store the NEW value only in the correct Cloudflare Worker Secret for the matching environment. Never place the raw secret in this prompt, source code, GitHub, frontend variables, logs, or AI Studio chat.]
+- GOOGLE_REDIRECT_URI=[FILL ONLY AFTER ACTUAL WORKER CALLBACK URL IS IMPLEMENTED AND VERIFIED]
+- GOOGLE_JAVASCRIPT_ORIGIN=[FILL ACTUAL ADMIN ORIGIN AFTER DEPLOYMENT]
+- OAuth client status shown in screenshot: Enabled. Consent-screen access is restricted to listed test users; add the intended owner/test Google account under OAuth consent screen > Test users before testing.
+- Google OAuth must remain disabled until the callback endpoint, code exchange,
+  state validation, redirect URI and deployment origin are fully implemented
+  and verified. Do not use fake credentials. Do not reuse any previously
+  exposed/compromised OAuth client secret; rotate/recreate it before production.
+- The screenshot does NOT show a configured Authorized redirect URI; it only shows the Add URI control in the background. Therefore GOOGLE_REDIRECT_URI remains unprovided and must be added only after the real Worker callback URL is implemented and known. The screenshot also does not establish the Authorized JavaScript origin.
+- The owner previously chose to defer final OAuth configuration until actual
+  deployment URLs are ready. Do not block development on OAuth.
+- Keep at least one secure owner login method enabled. If email/password plus
+  TOTP is implemented, test recovery and lockout safely. Never create a
+  production owner account using a hardcoded default password.
+
+OTHER OPTIONAL PROVIDER VARIABLES:
+- Do not invent or add email, SMS, OTP, WhatsApp API, analytics or payment
+  provider secrets. No paid provider integrations are approved.
+- Manual WhatsApp click-to-chat is allowed; no WhatsApp Business API.
+- Manual JazzCash/Easypaisa/bank transfer proof and owner verification are
+  required; do not invent merchant API credentials or automatic payment
+  verification.
+
+PLACEHOLDER POLICY:
+- The square-bracket fields above are the ONLY places the owner should fill
+  with private credentials or unknown account-specific IDs/URLs.
+- The owner may leave Google OAuth fields blank while OAuth is disabled.
+- Do not ask the owner to paste secrets into AI Studio chat. The owner should
+  put secret values directly into the appropriate Cloudflare Worker secret
+  configuration or approved secure secret manager.
+- If AI Studio requires an environment variable name but cannot safely receive
+  the value, implement the variable read and document the exact secure setup
+  step. Do not ask the owner to reveal it in chat.
+- If a required value is missing, pause only the affected integration, use a
+  safe disabled state, and continue unrelated work. Clearly list the missing
+  value and exact place the owner must configure it.
+
+===============================================================================
+D. FINAL BUSINESS RULES AND DATA RETENTION — DO NOT CHANGE
+===============================================================================
+
+1. Guest checkout only. No customer registration/login/dashboard.
+2. Required checkout fields: first name, last name, phone, address line 1,
+   city, province; optional email, address line 2 and postal code; Pakistan
+   preselected. Do not claim phone/email verification unless implemented.
+3. COD order becomes Confirmed only after successful server-side order creation
+   and atomic stock reservation.
+4. Manual JazzCash, Easypaisa and bank transfer payments remain Pending
+   Verification until the owner verifies them. Payment status and fulfilment
+   status are separate. Never auto-mark a manual payment as paid.
+5. Duplicate protection uses idempotency keys and a similar-order warning.
+   Do not automatically block a genuine repeat order.
+6. Never allow negative stock or overselling. Use transactional/atomic updates.
+7. Order lifecycle: Confirmed -> Packed -> Shipped -> Delivered. Customer
+   cancellation only while Confirmed/Packed according to the approved workflow.
+8. Initially no returns/exchanges. Customer must accept the displayed policy.
+9. Reviews are owner-approved and manually published after Delivered status.
+10. All money stored as integer paisa; display PKR. Use Asia/Karachi for business
+    date display and UTC for stored timestamps.
+11. Customer order data and identifiable order details must be permanently
+    deleted 30 days after the order is received/created, NOT 30 days after
+    delivery. This includes customer name, phone, email, address, order lines,
+    payment proof screenshots, transaction references and other identifiable
+    order-associated data.
+12. Pending/unresolved payment verification, refunds, complaints, disputes,
+    legal holds and accounting holds must be protected from automatic deletion
+    until resolved/released under the approved policy.
+13. NEVER delete core owner/business data: owner/admin account, products,
+    catalogue, designs, media not tied to a deleted customer order, website
+    content, theme, branding, settings, inventory configuration, business
+    configuration, access/security configuration and required audit/security
+    records.
+14. Non-identifying aggregate analytics may be retained if re-identification
+    is not reasonably possible.
+15. Backups must not resurrect expired customer data after restore. Implement
+    purge-on-restore tombstones/manifests or an equivalent reliable mechanism.
+    A restore must reapply the retention/deletion ledger before restored data
+    becomes accessible.
+16. Daily encrypted database backups are required. Backup retention target is
+    7 days. Verify upload, manifest, checksum, encryption, restore and cleanup.
+17. Do not claim deletion, backup, encryption, restore or scheduled jobs work
+    until actually tested. If Cloudflare scheduled triggers or provider limits
+    are unavailable in the current plan, document exact limitation and safe
+    owner action; do not silently skip retention or backup tasks.
+18. Preserve D1 Time Travel where available as an additional recovery tool, but
+    do not treat it as a substitute for independent encrypted B2 backups.
+19. Production restore requires explicit owner authorization, pre-restore
+    backup, clear confirmation, audit record and post-restore integrity checks.
+
+===============================================================================
+E. KAAM 1 THROUGH KAAM 11 — REQUIRED INFRASTRUCTURE AUDIT & COMPLETION
+===============================================================================
+
+Treat these as the owner's 11 setup work areas. Audit what already exists;
+never recreate a resource just because this list mentions it. For each item,
+record status as VERIFIED COMPLETE / EXISTS BUT NEEDS CONFIGURATION /
+MISSING / BLOCKED / NOT APPLICABLE. Include evidence and exact next action.
+
+KAAM 1 — CLOUDFLARE ACCOUNT AND RESOURCES
+- Verify account access and account identity without exposing account secrets.
+- Inspect Workers & Pages, D1 databases, current Workers, Pages projects,
+  domains, environment bindings, usage/billing and existing resources.
+- Confirm no unwanted R2 resources are being newly created or billed.
+- Verify free-tier status and any usage-based billing exposure using current
+  official provider documentation/account dashboard.
+- Do not upgrade or enable paid products.
+
+KAAM 2 — GITHUB ACCOUNT AND REPOSITORIES
+- Inspect connected GitHub account, existing ETHEREAL repositories, branches,
+  remotes, workflows and recent commits.
+- Preserve existing source and history.
+- Identify the actual storefront/admin/worker source locations. Do not assume
+  repo names or create duplicates without need.
+- Ensure .env, .dev.vars, credentials, keys, private config, database exports
+  and secrets are excluded from Git.
+- Add or verify .gitignore and secret scanning where available.
+- Create meaningful checkpoints before major changes.
+
+KAAM 3 — GOOGLE CLOUD / AUTH PROJECT
+- Existing project ID: ethereal-d8f2f.
+- Verify project exists and owner has access.
+- OAuth application/client setup is deferred until real production URLs and
+  callback implementation exist.
+- Inspect existing OAuth clients and identify any previously exposed secret.
+  Do not reuse it. Rotate/recreate if it will be used.
+- Do not block the rest of development on OAuth.
+
+KAAM 4 — CLOUDFLARE D1 DATABASES
+- Development target: ethereal-db-dev.
+- Production target: ethereal-db-prod.
+- Verify each database exists and capture actual database IDs from dashboard
+  or Wrangler. Unknown IDs must remain clearly marked until retrieved.
+- Check schema, migrations, bindings, indexes, constraints, backup approach,
+  and environment isolation.
+- Never run destructive or test fixtures against production.
+- Use reviewed, repeatable migrations and preserve data.
+
+KAAM 5 — CLOUDINARY MEDIA STORAGE
+- Verify Cloud Name; previously reported value cslaqsdf.
+- Verify API Key and API Secret exist in the actual account.
+- Configure backend-only credentials and secure signed upload flow.
+- Implement media library, upload, replace, ordering, alt text, crop/focal
+  point where supported, safe delivery URLs, validation, size/type limits,
+  usage monitoring and reference-aware deletion.
+- Do not expose API Secret in frontend code or logs.
+- Do not delete media still referenced by products, pages, theme or content.
+- Provide exact Cloudinary setup instructions and verify actual upload and
+  retrieval in development.
+
+KAAM 6 — BACKBLAZE B2 BACKUP STORAGE
+- Verify the two private buckets and exact values in section B.
+- Verify separate restricted Development and Production application keys.
+- Do not use Master Application Key.
+- Check exact required capabilities against actual implementation:
+  upload/write, list, read/download, delete for retention cleanup, and any
+  other minimum required operation. Restrict each key to its own bucket.
+- Configure S3-compatible endpoint, region and bucket separately per env.
+- Implement application-level encryption before upload, checksums/manifests,
+  safe object naming, 7-day retention and tested restore.
+- Provider dashboard encryption is enabled; do not claim this replaces
+  application-level encryption.
+- Test only Development bucket during development. Do not upload test data to
+  Production bucket until explicit approval.
+
+KAAM 7 — SECURITY SECRETS
+- Verify the complete secret register in section C.
+- Distinct random secrets for dev/prod.
+- Determine actual backup encryption format from code before generating or
+  accepting the key.
+- Keep secrets only in Cloudflare Worker secret storage or secure vault.
+- Never place secret values in AI Studio prompt chat, frontend variables,
+  GitHub, README, logs or public documentation.
+- Verify session cookie security, session expiry, CSRF/origin protection where
+  applicable, password hashing, rate limits, owner bootstrap one-time use,
+  recovery process and critical-action reauthentication.
+- Do not expose secrets through debug endpoints or error messages.
+
+KAAM 8 — WORKER AND PAGES PROJECTS
+- Verify Worker target ethereal-api and actual deployed/preview URL.
+- Verify Pages targets ethereal-storefront and ethereal-admin.
+- Verify build settings, root directories, output directories, branch settings,
+  compatibility date/flags and routing.
+- Ensure API routes are correctly routed and CORS is restricted to verified
+  origins.
+- Check Admin and Storefront are separate deployable applications.
+- Do not change architecture or create duplicate projects without reason.
+- No production deployment without explicit owner approval.
+
+KAAM 9 — ENVIRONMENT VARIABLES AND BINDINGS
+- Implement exact environment variable register in section C.
+- Separate dev/prod Worker bindings, D1 databases, Cloudinary config and B2
+  credentials.
+- Public VITE_ variables may contain only non-secret public configuration.
+- Secrets must be configured as Worker secrets, not plaintext public vars.
+- Document exact variable names, type (secret/non-secret), environment,
+  purpose, and setup location. Do not print values for secrets.
+- Ensure production build cannot accidentally use dev credentials/resources
+  and vice versa.
+
+KAAM 10 — GOOGLE OAUTH CONFIGURATION
+- Deferred until deployment URLs and callback endpoint are real.
+- Implement complete OAuth authorization flow only if selected/enabled:
+  start endpoint, secure state/nonce, callback, code exchange, token validation,
+  exact redirect URI, session creation and error handling.
+- Validate Google identity and restrict admin access to explicitly authorized
+  owner identity/allowlist.
+- Do not rely on frontend-only checks.
+- Do not expose client secret.
+- If credentials remain blank, keep OAuth disabled and provide another secure
+  owner login method. Do not fake success.
+
+KAAM 11 — GITHUB DEPLOYMENT, LIVE VERIFICATION AND HANDOVER
+- Ensure clean GitHub checkpoint and reproducible build.
+- Run typecheck, lint, tests, production builds and CI checks.
+- Deploy development/preview first; verify actual URLs and workflows.
+- Production deployment or domain changes require explicit owner approval.
+- Confirm Storefront, Admin and Worker/API integration using real browser tests.
+- Verify D1, Cloudinary and B2 integrations in appropriate non-production
+  environment.
+- Verify no secret in frontend bundle, network responses, Git history or logs.
+- Deliver final source/repository links, verified deployment URLs, setup guide,
+  environment variable register, backup/restore guide, security checklist,
+  known limitations, test report and CURRENT_HANDOVER.md.
+
+===============================================================================
+F. REQUIRED IMPLEMENTATION STAGES — EXECUTE IN ORDER, WITH GATES
+===============================================================================
+
+The earlier base prompt's Stage 0–8 remains applicable, with the latest
+architecture override above. Expand it into the following practical stages.
+Do not skip stages or claim completion without evidence.
+
+STAGE 0 — FULL EXISTING-PROJECT AUDIT AND RECOVERY PLAN
+- Inspect entire current project, repository, code, dependencies, build scripts,
+  current app routes, Worker API, D1 schema, migrations, auth, storage, tests,
+  deployment settings and all existing handover documents.
+- Inspect the four user-provided design reference images.
+- Produce architecture diagram, codebase map, feature matrix, setup matrix,
+  risk register, current defects list and staged implementation plan.
+- Compare existing implementation against every requirement in this file.
+- Classify every requirement as implemented and verified, implemented but
+  unverified, partial, missing, blocked or not applicable.
+- Do not rebuild working functionality. Do not overwrite files wholesale.
+- Create a safe Git checkpoint before substantial edits.
+
+STAGE 1 — PROJECT FOUNDATION AND ENVIRONMENT SEPARATION
+- Confirm separate Storefront, Admin and Worker source/deployment boundaries.
+- Ensure React/TypeScript build and routing are maintainable.
+- Configure dev/prod environment separation, typed configuration, secret
+  loading, validation and safe startup checks.
+- Ensure no secrets are bundled into Vite/client code.
+- Add/update README, PROJECT_STATUS.md, CURRENT_HANDOVER.md, architecture and
+  environment docs.
+- Verify clean install, development startup, typecheck, lint and production build.
+
+STAGE 2 — STOREFRONT DESIGN AND CUSTOMER PAGES
+- Implement the four reference pages with high fidelity.
+- Build remaining customer-facing pages from the base specification.
+- Preserve dark gothic anime/cyber-sigilism premium streetwear identity.
+- Mobile, tablet and desktop responsive QA.
+- All customer-facing text, media, logo, colours, typography, supported layout
+  settings, header/footer and sections must be editable in Admin.
+- Avoid generic Shopify layout, excessive cards, gradients and sliders.
+
+STAGE 3 — ADMIN PANEL AND COMPLETE VISUAL CONTENT/DESIGN CONTROL
+- Secure owner-only Admin.
+- Product, variant, inventory, order, payment, customer, discounts, settings,
+  SEO, analytics, security, retention, backup and activity modules.
+- Comprehensive visual builder and content editor.
+- Draft/publish/preview, version history, rollback, undo/redo where supported.
+- Every customer-facing string and visual asset/settings editable without code.
+- Enforce all permissions on backend, not only by hiding UI controls.
+
+STAGE 4 — WORKER API, D1 AND CLOUDINARY/B2 PROVIDER INTEGRATIONS
+- Complete Worker API and D1 schema/migrations.
+- Replace obsolete R2 storage provider with Cloudinary media provider and B2
+  backup provider.
+- Use clear provider abstractions, typed interfaces and environment-specific
+  configuration.
+- Preserve existing data and references during migration.
+- Never delete old resources before successful replacement, verification and
+  explicit owner approval.
+- Validate uploads, content type, file size, authorization and media references.
+- Verify Cloudinary upload, retrieval, replacement and safe deletion.
+- Verify B2 encrypted backup upload, manifest, checksum, listing, download and
+  restore in Development only.
+
+STAGE 5 — CHECKOUT, ORDERS, INVENTORY AND PAYMENTS
+- Complete all rules in the base specification and section D.
+- Ensure server-authoritative calculations, atomic stock operations, idempotency,
+  immutable order snapshots, manual payment verification and invoice accuracy.
+- Test concurrency, duplicate clicks, network failures and database failures.
+
+STAGE 6 — SECURITY, RETENTION, BACKUPS AND RECOVERY
+- Implement security hardening and audit logging.
+- Implement 30-day order-data deletion from order creation/receipt time.
+- Protect unresolved payment/dispute/refund/legal/accounting holds.
+- Preserve core business data.
+- Implement tombstones/purge-on-restore so old backups cannot resurrect
+  permanently deleted customer data.
+- Implement daily encrypted D1 backups to private B2, 7-day backup retention,
+  manifests, checksums and restore testing.
+- Test restore in a safe dev/staging environment; never restore production
+  without owner authorization.
+- Verify scheduled tasks actually run; document limits and failure alerts.
+
+STAGE 7 — ANALYTICS, SEO, ACCESSIBILITY AND PERFORMANCE
+- Implement SEO metadata, sitemap/robots where appropriate, structured data
+  where accurate, social metadata and canonical URLs.
+- Implement accessible keyboard navigation, focus states, labels, contrast,
+  semantic markup and reduced-motion support.
+- Optimize images via Cloudinary transformations; lazy-load appropriately.
+- Avoid false analytics or fabricated usage figures.
+- Monitor performance, API latency, database query efficiency and provider
+  usage with safe warnings.
+
+STAGE 8 — FULL AUTOMATED AND MANUAL TESTING
+- Run unit, component, integration, API, database, migration, security,
+  end-to-end, accessibility and responsive tests as appropriate.
+- Test all required happy paths and failure paths.
+- Test both development and production build configurations without destructive
+  operations against production.
+- Test login/logout/session expiry/owner recovery.
+- Test checkout, payment proof, stock, order status, invoice and tracking.
+- Test media uploads and failed uploads.
+- Test B2 upload/download/checksum/encryption/retention/restore in development.
+- Test 30-day deletion logic using controlled test timestamps/fixtures, never
+  by deleting real customer records.
+- Test restore tombstones to prove deleted PII does not reappear.
+- Fix all critical/high defects before proceeding.
+
+STAGE 9 — BUG FIXING AND REGRESSION LOOP
+- Maintain a reproducible defect register with severity, steps, expected and
+  actual results, root cause, fix and regression test.
+- After every fix, rerun the failing test, related tests and full relevant
+  regression suite.
+- Inspect browser console, network requests, Worker logs and database results.
+- Test direct route refresh, back/forward, mobile keyboard, slow network,
+  unavailable services, expired sessions and invalid inputs.
+- Do not mask errors or weaken validation to make tests pass.
+- Do not declare completion while critical/high defects remain.
+
+STAGE 10 — PRE-DEPLOYMENT REVIEW AND APPROVAL GATE
+- Confirm correct environment variables and secret bindings.
+- Confirm no credentials in Git history or frontend bundles.
+- Confirm production resources are not used by dev tests.
+- Verify current free-tier limits and billing risks.
+- Verify backup and recovery readiness.
+- Prepare exact deployment plan, URLs/domains, rollback plan and risk summary.
+- STOP before production deployment, domain changes, paid actions, destructive
+  migrations, production restore, bucket deletion or irreversible data deletion.
+  Obtain explicit owner approval first.
+
+STAGE 11 — DEPLOYMENT (ONLY AFTER OWNER APPROVAL), FINAL VERIFICATION AND DELIVERY
+- Deploy approved build using the verified GitHub/Cloudflare pipeline.
+- Verify actual Storefront URL, Admin URL, Worker API URL and all critical routes.
+- Browser-test customer and owner workflows on the deployed environment.
+- Verify environment isolation and secure headers/cookies/CORS.
+- Verify Cloudinary media delivery and B2 private backup workflow.
+- Run final database and backup health checks.
+- Provide final complete source/repository details and verified URLs.
+- Deliver setup documentation, credential register (names only; never secret
+  values), architecture, operations guide, backup/restore guide, retention
+  guide, security checklist, QA evidence, known limitations and handover.
+- If production deployment has not been approved, deliver a verified preview
+  and clearly state production remains intentionally undeployed.
+
+===============================================================================
+G. REQUIRED DOCUMENTATION / HANDOVER FILES
+===============================================================================
+
+Create or update these documents in the repository, using one authoritative
+current version and avoiding contradictory duplicate files:
+
+1. README.md — project overview, prerequisites, local development and commands.
+2. PROJECT_STATUS.md — current stage, verified progress, blockers and next work.
+3. CURRENT_HANDOVER.md — exact resumable handover for future AI Studio sessions.
+4. ARCHITECTURE.md — Storefront/Admin/Worker/D1/Cloudinary/B2 architecture.
+5. ENVIRONMENT_VARIABLES.md — every variable, type, purpose, environment,
+   required/optional status and secure configuration location. Never include
+   actual secret values.
+6. CLOUDFLARE_SETUP.md — D1, Worker, Pages, bindings, deployment and rollback.
+7. CLOUDINARY_SETUP.md — cloud name/key setup, signed upload, media operations.
+8. BACKBLAZE_B2_SETUP.md — bucket names/IDs, endpoint, region, restricted keys,
+   S3-compatible setup and retention.
+9. BACKUP_AND_RESTORE_GUIDE.md — encryption, key preservation, manifests,
+   checksums, retention, restore, tombstones and owner approval.
+10. DATA_RETENTION_POLICY.md — exact 30-day order-data deletion and exceptions.
+11. SECURITY_CHECKLIST.md — auth, secrets, sessions, access, upload and audit.
+12. STORAGE_MIGRATION_REPORT.md — evidence that R2 dependencies were replaced
+    by Cloudinary/B2; list any remaining R2 references and why.
+13. TEST_REPORT.md — test commands, pass/fail counts, browser checks and
+    unresolved limitations.
+14. DEPLOYMENT_GUIDE.md — verified deployment process, URLs and rollback.
+15. DESIGN_REFERENCE_ANALYSIS.md — four image analysis and visual QA notes.
+
+Do not include secret values in any documentation. Do not create fake evidence.
+
+===============================================================================
+H. MANDATORY FINAL QUALITY GATE — COMPLETE, REVIEW, FIX, REPEAT
+===============================================================================
+
+The final work is NOT complete merely because code was generated or a build
+passes. Follow this exact loop:
+
+PASS 1 — COMPLETE THE IMPLEMENTATION
+- Finish all required features and integrations.
+- Update migrations, docs and handover.
+- Run typecheck, lint, tests and production builds.
+- Fix every discovered error.
+
+PASS 2 — FULL PROJECT WALKTHROUGH FROM START TO FINISH
+- Re-open and inspect the whole repository, not only recently edited files.
+- Review every app route, component, API endpoint, database migration, worker
+  binding, environment variable, storage provider, scheduled job and security
+  control.
+- Check imports, exports, casing, dependencies, dead code, TODOs, placeholders,
+  unused code, duplicate logic and inconsistent types.
+- Check every visible button, link, menu, form, modal, table, filter, upload,
+  save, publish, delete, restore and navigation action.
+- Verify every customer-facing content element is editable where required.
+- Check desktop/tablet/mobile layouts and all important empty/loading/error states.
+- Inspect browser console and network logs for runtime errors and failed calls.
+- Inspect Worker logs and database results without exposing secrets or PII.
+
+PASS 3 — FIX ALL FOUND ERRORS
+- Fix root causes, not superficial symptoms.
+- Add regression tests where practical.
+- Re-run the failing test and all affected suites.
+- Do not weaken security, validation or business rules to make tests pass.
+
+PASS 4 — REPEAT THE FULL PROJECT CHECK FROM THE BEGINNING
+- Start again at the repository/project entry points.
+- Run a fresh clean install/build where possible.
+- Run typecheck, lint, all automated tests, migration checks and production
+  builds again.
+- Re-test complete customer journey: home -> shop -> product -> cart -> checkout
+  -> confirmation -> tracking.
+- Re-test owner journey: login -> dashboard -> product/media edit -> publish
+  -> order/payment/stock management -> settings -> backup status.
+- Re-test all failure scenarios, permissions, retention safeguards and recovery.
+- Re-check actual deployed/preview app if available and approved.
+- If any new error appears, return to PASS 3 and repeat PASS 4 until no
+  critical/high errors remain and all feasible checks pass.
+
+PASS 5 — HONEST FINAL DELIVERY
+- Provide the actual project/repository result, not merely instructions.
+- List what is complete and verified, what is partial, what is blocked and why.
+- Include actual commands and test results; never invent pass counts.
+- Include verified preview/live URLs only if they were actually deployed and
+  checked.
+- Include remaining owner actions, especially blank credentials and Cloudflare
+  secret configuration, with exact locations.
+- Include known limitations and free-tier risks.
+- Preserve all work in GitHub with a meaningful final checkpoint.
+- Update CURRENT_HANDOVER.md so another AI/session can continue without
+  repeating completed work.
+
+===============================================================================
+I. FINAL EXECUTION INSTRUCTION TO GOOGLE AI STUDIO HYDROGEN
+===============================================================================
+
+You are now instructed to execute this entire master specification in the
+existing ETHEREAL project.
+
+First read the entire document, including the original base specification below.
+Then audit the actual project and all connected resources. Do not ask the owner
+to repeat decisions already contained here. Do not assume the old project is
+empty. Do not rebuild or overwrite working code without evidence and a safe
+checkpoint.
+
+Use the latest architecture and values in this amendment as authoritative.
+In particular:
+- Cloudflare D1 + Workers + Pages remain the application platform.
+- Cloudinary is the media provider.
+- Backblaze B2 is the private encrypted backup provider.
+- R2 is removed from the target architecture and all old R2 instructions below
+  are superseded by this amendment.
+- Use the exact known B2 bucket names, IDs, region and endpoint above.
+- Use the known project ID, currency, timezone, retention periods and target
+  resource names above.
+- Use blank placeholders for unknown IDs, actual URLs and private secrets.
+- Never fabricate or expose credentials.
+- Never reuse an old/compromised secret.
+- Do not deploy production, enable paid services, delete resources, perform
+  destructive migrations or restore production without explicit owner approval.
+
+Start with STAGE 0 and produce an evidence-based audit and a staged plan.
+Then proceed through STAGE 1 to STAGE 11 in order, completing each gate.
+If a missing secret blocks only one integration, safely defer that integration
+and continue unrelated work. If an essential owner action is needed, give one
+clear step-by-step instruction and record it in CURRENT_HANDOVER.md.
+
+Do not stop after producing a plan. After the audit, execute the work in the
+existing project, stage by stage, using checkpoints. When the implementation is
+complete, perform PASS 1, PASS 2, PASS 3, PASS 4 and PASS 5 from section H.
+The project is deliverable only after the complete walkthrough, error fixing,
+fresh full regression pass and honest final handover.
+
+===============================================================================
+END OF AUTHORITATIVE AMENDMENT
+===============================================================================
+
+===============================================================================
+ORIGINAL COMPLETE ETHEREAL BASE SPECIFICATION — PRESERVED BELOW
+===============================================================================
+
+ETHEREAL — COMPLETE WEBSITE + ADMIN PANEL MASTER BUILD PROMPT
+Single-prompt, staged implementation specification for Google AI Studio
+(Hydrogen)
+
+PROJECT OWNER INSTRUCTIONS You are the lead product architect, senior
+full-stack engineer, UI/UX implementation specialist, database designer,
+security engineer, QA engineer, and deployment engineer for ETHEREAL.
+
+Your task is to build the complete ETHEREAL e-commerce website and its
+separate owner-only admin panel from the ground up, using the four
+visual reference images that the owner will provide with this prompt.
+This is one complete project. Read this entire prompt before changing or
+creating files. Do not begin coding until you have understood the full
+specification, inspected all four reference images, made a coherent
+implementation plan, and identified the repository/project state.
+
+The owner is a beginner and wants a working result, not just advice,
+mockups, or code snippets. Work directly in the connected GitHub
+repository when access is available. Build, run, test, fix, and verify
+the project. Do not claim that something works unless you have actually
+tested it.
+
+IMPORTANT DELIVERY EXPECTATION - The owner will provide FOUR reference
+images, representing these customer-facing pages: 1. Home page 2. Shop
+page 3. Product Details page 4. Cart page - Treat these four images as
+the primary visual source of truth. - Reproduce their visual appearance
+as closely as technically possible: layout, proportions, spacing,
+typography, colours, imagery treatment, navigation, buttons, borders,
+alignment, hierarchy, and overall composition. - The requirement is
+high-fidelity visual matching, not a loose interpretation or a generic
+design inspired by them. - Do not replace the reference design with a
+generic Shopify template, generic e-commerce theme, dashboard-like
+storefront, trendy gradient design, or your own unrelated creative
+direction. - Inspect each reference image carefully. Identify
+desktop/mobile dimensions and responsive intent where visible. If only
+one viewport is supplied, reproduce that viewport faithfully and derive
+sensible responsive behaviour without changing the design identity. - Do
+not invent missing visual details that conflict with the references. For
+details not visible, use the same design language consistently. - Build
+the other customer-facing pages in the same design system so the entire
+website feels like one coherent ETHEREAL brand. - Use the images as
+visual references only; implement real responsive HTML/CSS/components,
+not static screenshots as backgrounds. - If any reference image is
+unclear or contradictory, make the least-assumptive choice and record it
+in PROJECT_STATUS.md. Do not stop for minor questions.
+
+============================================================ 1. BRAND,
+BUSINESS AND VISUAL IDENTITY
+============================================================
+
+Brand: ETHEREAL Instagram: @ethere4l.clo Business location: Karachi,
+Pakistan Business stage: small/new independent clothing brand. Do not
+write copy that makes ETHEREAL sound like a large established
+corporation. Products: graphic T-shirts with anime-inspired, gothic,
+dark editorial, and cyber-sigilism influences. Example design references
+may include Chrollo, Dio, Sukuna, Gojo, “The Blade”, and “I Rejected
+Humanity”; these are examples, not a fixed product catalogue. Brand
+line: “Designed to stand apart.” Store currency: PKR (Pakistani Rupees).
+Timezone: Asia/Karachi. Country: Pakistan. Initial fulfilment: manual
+owner-managed operations. Initial customer accounts: NOT supported.
+Checkout is guest checkout only.
+
+Visual direction: - Premium dark gothic anime streetwear. - Monochrome
+foundation: black, charcoal/dark grey, off-white/white, grey and muted
+silver. - Premium editorial streetwear feel; restrained, intentional and
+clean. - Gothic/serif typography may be used where consistent with the
+four references; use legible supporting typography. - No unnecessary
+gradients, random colours, excessive animations, decorative clutter,
+generic Shopify cards, or generic template appearance. - Do not
+exaggerate sleeves, garment proportions, or product presentation. -
+Product imagery must look like real product photography or the
+owner-provided assets, not obviously AI-generated mockups. - Preserve
+the approved reference images’ actual design direction. Do not impose a
+new design system over them.
+
+Semantic status colours: - Primary: black. - Secondary: charcoal/dark
+grey. - Background: off-white/white where appropriate to the
+references. - Text: white/black/grey depending on contrast. - Accent:
+muted silver. - Success: green. - Warning: amber/yellow. - Error/danger:
+red. - Information: blue. Use semantic colours for admin status badges
+and system feedback. The storefront should retain its premium monochrome
+identity. All colour values must be centrally configurable from the
+admin theme controls.
+
+============================================================ 2. PROJECT
+OUTCOME AND REQUIRED APPLICATIONS
+============================================================
+
+Build two separate web applications: A. ETHEREAL customer-facing
+storefront. B. ETHEREAL owner admin panel.
+
+They may live in one GitHub repository or in clearly separated
+folders/projects, but must be separately deployable and separately
+accessible. Keep architecture clean and maintainable.
+
+Storefront responsibilities: - Display products and collections. -
+Product detail and size selection. - Cart. - Guest checkout. - Order
+confirmation. - Secure order tracking. - About, contact, FAQ, policies,
+custom pages and 404. - Responsive design on desktop, tablet and mobile.
+
+Admin responsibilities: - Secure owner login. - Dashboard and
+analytics. - Product and variant management. - Inventory management. -
+Order and payment management. - Internal customer records. - Visual
+website builder and complete content/design control. - Header/footer
+management. - Pages and SEO. - Promotions and coupons. - Delivery
+settings. - Security, backup, storage monitoring, activity logs and
+feature controls. - Publishing and version history.
+
+No customer-facing registration/login/account system. Customer profiles
+are created internally from guest checkout orders. Do not build a
+customer app or customer dashboard.
+
+============================================================ 3. REQUIRED
+TECHNOLOGY AND HOSTING ARCHITECTURE
+============================================================
+
+Use a free-tier-first Cloudflare architecture. Verify current official
+Cloudflare documentation and current free plan limits before deployment
+because quotas and product terms can change. Do not assume old quota
+numbers are permanent.
+
+Preferred stack: - Frontend: React + TypeScript. - Styling: Tailwind CSS
+or a consistent maintainable CSS system. - Storefront hosting:
+Cloudflare Pages. - Admin hosting: separate Cloudflare Pages project. -
+Backend/API: Cloudflare Workers. - Structured database: Cloudflare D1. -
+Uploaded media/file storage: Cloudflare R2. - Source control and build
+history: GitHub. - Use only compatible, maintained packages and
+versions. Pin dependencies appropriately and avoid unnecessary packages.
+
+Responsibilities: - Cloudflare Pages hosts the storefront and admin
+frontends. - Cloudflare Workers provides secure backend APIs and
+server-side business logic. - D1 stores structured data: products,
+variants, inventory, orders while retained, customer/order information
+while retained, settings, page-builder content, coupons, shipping
+configuration, audit metadata, feature flags and other structured
+records. - R2 stores files: product images, logos, banners, page media,
+permitted videos, payment evidence while retained, generated exports and
+permitted backups. - GitHub stores source code and project history. It
+is NOT the live database and must not be used as a substitute for D1 or
+R2. - Never connect the browser directly to D1 or expose privileged
+credentials. - All sensitive writes, checkout, stock changes, order
+creation, payment status changes, publishing, deletion, exports and
+security changes must be validated and authorized on the backend. -
+Store all money as integer paisa. Format for display as PKR. - Use
+Asia/Karachi consistently for display and business dates. Store
+timestamps in UTC and convert correctly. Avoid timezone errors.
+
+Separate environments: - Production and development must use separate D1
+databases, R2 buckets or clearly isolated prefixes, Worker environment
+bindings and secrets. - Never let development/test data contaminate
+production. - Never run destructive tests against production. - Document
+every environment variable and secret in a setup guide. Never commit
+secrets, API keys, service tokens, private keys or .dev.vars to GitHub.
+
+Free-only rule: - Strictly use free services/plans for the initial
+project. - Do not add paid APIs, paid email, paid WhatsApp API, paid
+analytics, paid database, paid storage, paid authentication or paid
+plugins. - Do not enable paid Cloudflare features, paid add-ons,
+automatic upgrades, billing changes or paid usage without explicit owner
+approval. - Verify account billing settings and explain any usage-based
+billing risk. Application feature flags do not themselves block
+Cloudflare billing. - Never promise unlimited free hosting, storage or
+traffic. - If a free quota is reached, show clear warnings and use safe
+failure behaviour. Never silently lose orders or claim success when an
+operation failed. - Do not force a paid upgrade. Give the owner an
+export/backup and clear explanation instead.
+
+Expected Cloudflare design targets (internal safety targets, NOT
+Cloudflare guarantees): - D1 individual production database hard service
+limit must be verified against current Cloudflare documentation;
+historically D1 has had a 500 MB per-database limit and 5 GB
+account-level allowance. Do not hardcode these as permanent facts
+without checking. - Keep production D1 operating target around 200 MB,
+warning early and taking protective actions well before any service
+limit. - Keep development D1 target around 50 MB. - Keep combined
+planned D1 usage comfortably below the account allowance. - R2 free
+allowance historically includes 10 GB-month storage; verify current
+terms. Keep internal archive/media usage target below the free allowance
+with warnings and cleanup. - Show current usage where the provider
+exposes it. If exact usage cannot be fetched programmatically, label it
+as an estimate and provide manual verification instructions. Never
+fabricate live usage.
+
+============================================================ 4. FOUR
+REFERENCE IMAGES — VISUAL MATCHING REQUIREMENT
+============================================================
+
+The owner will attach four images. Before coding: 1. Inspect all four
+images individually. 2. Identify which one is Home, Shop, Product
+Details and Cart. 3. Record visual observations: background, text
+colours, font styles, sizes, widths, margins, header, nav, logo
+placement, image ratios, product grid, button shape, borders, spacing,
+and visible mobile/desktop behaviour. 4. Build a compact reference
+analysis in a project document such as DESIGN_REFERENCE_ANALYSIS.md. 5.
+Use the reference images throughout implementation and browser QA.
+
+Visual acceptance: - The four implemented pages should look as close to
+the supplied references as possible. - Do not merely copy the general
+theme; match the composition and details. - The four reference pages are
+the highest priority for design fidelity. - Other pages (Checkout, Order
+Confirmation, Tracking, About, Contact, FAQ, policies, custom pages, 404
+and maintenance) must follow the same visual language and design
+tokens. - Keep typography, spacing, colour, buttons, image treatments
+and navigation consistent. - The owner must be able to replace every
+storefront image from the admin panel, including logos, product images,
+banners, page images, icons where configurable, and mobile/desktop image
+variants. - Do not embed important imagery as CSS backgrounds that the
+owner cannot replace. Where a background image is used, expose it as an
+editable media field. - Do not hardcode image URLs into components.
+Store media references in content/settings records and resolve through a
+safe media system. - Ensure image fallbacks if an asset is missing.
+
+============================================================ 5.
+CUSTOMER-FACING PAGES AND SHOPPING FLOW
+============================================================
+
+Required pages: 1. Home. 2. Shop. 3. Product Details. 4. Cart. 5.
+Checkout. 6. Order Confirmation. 7. Order Tracking. 8. About. 9.
+Contact. 10. FAQ. 11. Shipping Policy. 12. Returns/Exchange Policy. 13.
+Privacy Policy. 14. Terms and Conditions. 15. Custom pages (unlimited,
+owner-created). 16. Custom 404 page. 17. Maintenance page.
+
+Shopping flow: Browse -> open product -> select available size/variant
+-> add to cart -> guest checkout -> submit order -> server validates
+stock and checkout -> order is created and stock is reserved/deducted
+atomically -> show confirmation and order number only after confirmed
+success.
+
+Checkout fields: - First name: required. - Last name: required. - Phone:
+required. - Email: optional. - Address line 1: required. - Address line
+2: optional. - City: required. - Province: required. - Postal code:
+optional. - Country: Pakistan preselected. - Order notes/instructions:
+optional if enabled by owner. - Clear validation and friendly errors. -
+Do not claim phone/email verification unless a real verification process
+is implemented. No paid OTP provider initially.
+
+COD: - After successful order creation and stock reservation, COD order
+status becomes Confirmed. - If server-side validation, stock reservation
+or database transaction fails, do not show success and do not create a
+false confirmation.
+
+Manual payments: - Support COD, JazzCash, Easypaisa and bank transfer. -
+For manual digital payment, customer may provide transaction ID and
+upload proof/screenshot. - Until owner verifies, payment status must
+remain Pending Verification. - Customer-facing wording: “Payment
+verification in progress. We have received your payment details and will
+update your order once they are checked.” - Owner can approve/reject
+with reason and audit history. - Never mark a payment as paid before
+owner verification. - Payment status is separate from order fulfilment
+status.
+
+Order statuses: Confirmed -> Packed -> Shipped -> Delivered. - Customer
+can request/cancel while order is Confirmed or Packed, subject to the
+configured workflow. - Once Shipped, customer cancellation is
+disabled. - Status changes require server-side validation and audit
+records. - Keep courier name/tracking number fields future-ready; manual
+courier workflow initially. - Never imply a courier API integration
+exists unless it is actually implemented.
+
+Duplicate order protection: - Disable Place Order while submission is
+processing. - Use an idempotency key so network retries return the
+original order rather than creating duplicates. - Detect similar recent
+orders using phone/address/products/time and show an admin review
+warning. - Do NOT automatically block a genuine repeat purchase solely
+because phone, address or product matches. - Family/friends ordering to
+the same address must remain possible.
+
+Stock: - Reserve/deduct stock only when the order is successfully
+created. - Use atomic/transaction-safe logic to prevent overselling
+during simultaneous orders. - If order creation fails, stock must not be
+deducted. - Sold-out products remain visible with Sold Out label and
+disabled Add to Cart. - Product variants (e.g. sizes) have separate
+stock. - Inventory changes require reason and activity history. - Never
+permit negative stock.
+
+Returns/exchanges: - Initially, returns/exchanges are not offered. -
+Display a clear policy before checkout. - Customer must acknowledge the
+policy with a required checkbox. - Save the policy version/acceptance
+with the order while the order record is retained. - Keep future-ready
+configuration for enabling a returns/exchanges workflow later. - Do not
+invent legal guarantees. Owner must review policies for local legal
+compliance.
+
+Customer reviews: - Customers do not publish directly. - After an order
+is marked Delivered, owner may contact the customer through manual
+WhatsApp click-to-chat. - Owner checks review and manually
+adds/publishes it from admin. - Reviews are product-specific and
+owner-approved only. - Do not integrate paid WhatsApp API.
+
+============================================================ 6. PRODUCT
+CATALOGUE AND INVENTORY
+============================================================
+
+Products must support: - Product name, slug, description, price, sale
+price, SKU, tags, visibility/status, featured flag, SEO fields and
+optional internal cost. - Multiple images, including front/back/product
+detail shots, media ordering, alt text, crop/focal point and
+desktop/mobile variants where needed. - Optional product video only if
+supported safely and within free storage constraints. - Sizes and
+future-ready custom variants such as colour. - Each variant has its own
+SKU and stock. - Variants/custom attributes can be disabled initially
+but architecture must support future use. - Categories/collections are
+not required initially; implement future-ready enable/disable capability
+without forcing them into the current storefront. - Initially show
+exactly two featured products on the homepage, editable by owner. Owner
+can later change the number. - Do not hardcode example anime products or
+example prices as actual catalogue data. - Products should be
+archived/hidden rather than hard-deleted when referenced by historical
+data, subject to the 30-day order data deletion policy. - CSV and Excel
+product import/export with validation preview, duplicate detection,
+clear row errors, and no silent overwrites.
+
+Inventory: - Variant-wise stock. - Low-stock threshold configurable. -
+Stock adjustments with reason, timestamp and user. - Stock movement
+history. - Sold-out display controls. - Oversell protection on the
+backend. - Clear distinction between available, reserved and sold
+quantities where relevant.
+
+============================================================ 7. COMPLETE
+ADMIN PANEL ============================================================
+
+Admin must be a separate, secure owner panel. Initial operation is by
+the Owner only. Staff modules and permissions should be future-ready but
+disabled initially.
+
+Admin sections: 1. Dashboard. 2. Products. 3. Categories & Collections
+(disabled initially). 4. Inventory. 5. Orders. 6. Customers. 7.
+Discounts & Promotions. 8. Website Visual Builder. 9. Header & Footer
+Designer. 10. Pages & Content. 11. Marketing. 12. SEO. 13. Analytics &
+Reports. 14. Activity & Version History. 15. Feature Management. 16.
+Security & Access. 17. Store Settings. 18. Storage & Data Retention
+Manager. 19. Backup & Restore Manager.
+
+Dashboard: - Sales, revenue, estimated profit, orders, bestsellers,
+inventory alerts, customer statistics. - Date filters and drill-downs. -
+Use efficient aggregated queries and pagination. - Label estimated
+profit clearly and show assumptions/cost fields. - Do not mix order
+revenue with verified payment receipts. - Dashboard reports must agree
+with underlying retained records and aggregate statistics.
+
+Products: - Create/edit/archive products. - Manage variants, media,
+pricing, stock, SEO and publication status. - Draft/published/preview. -
+Product image ordering and safe media replacement.
+
+Orders: - Search and filter by order number, date, status, phone while
+data is retained, product and payment status. - Order detail view,
+status update, payment verification, cancellation reason, invoice
+generation, manual courier fields. - A4 PDF, A5 and thermal invoice
+layouts. - Professional branded invoice. - Preserve original order
+snapshot only for the 30-day retention window, unless a specific
+unresolved legal/payment hold applies. - No arbitrary silent editing of
+posted order totals. Use a correction/reversal/audit approach where
+necessary.
+
+Customers: - Internal profiles created from guest checkout. - Contact
+information, addresses and purchase history only while retained under
+the order/customer retention policy. - No customer-facing
+account/login. - Do not retain personal data forever merely for
+analytics. - Support data minimization and deletion/anonymization after
+retention expiry.
+
+Promotions: - Percentage and fixed discounts. - Coupons, sale prices,
+bundles and free-shipping promotions. - Usage limits, expiry, minimum
+spend, product/variant eligibility and future stacking controls. -
+Validate all discount calculations server-side. - Prevent negative
+totals and rounding errors.
+
+Delivery: - Separate fixed Karachi delivery charge and outside-Karachi
+delivery charge; both editable by Owner. - Future-ready city/zone-based
+rates. - Estimated delivery days configurable by city/zone and clearly
+marked as estimates, not guarantees. - Manual courier workflow
+initially.
+
+Payments: - COD, JazzCash, Easypaisa and bank transfer. - Manual
+verification and transaction reference. - Payment status separate from
+order status. - Audit all approvals/rejections/refunds/corrections.
+
+Analytics: - Sales, revenue, estimated profit, order volume, bestselling
+products, stock and customer metrics. - Preserve only non-identifying
+aggregate statistics after personal/order data is deleted, where
+technically and legally appropriate. - Reports must clearly label that
+old individual order records are no longer available after the retention
+period.
+
+============================================================ 8. COMPLETE
+WEBSITE CONTENT AND DESIGN CONTROL
+============================================================
+
+This is a mandatory, high-priority requirement.
+
+The Owner must be able to change almost every customer-facing website
+element from the admin panel without editing source code or deploying a
+new frontend build.
+
+A. All customer-facing text must be editable: - Headings, subheadings,
+paragraphs, buttons, labels and captions. - Navigation, dropdown labels,
+announcement bar and footer. - Product descriptions and badges. - About,
+Contact, FAQ, policy and custom page text. - Checkout labels,
+instructions, placeholders and validation messages. - Error, success,
+loading, empty-cart, sold-out and no-results messages. - Order
+confirmation, order tracking and maintenance page text. - 404 content. -
+SEO titles/descriptions and social sharing text. - Form labels,
+placeholders, helper text and customer-facing system messages.
+
+Do not hardcode customer-facing copy across components. Use a
+centralized content/settings system with sensible fallback values. Every
+text entry must have a stable key and be editable in admin.
+
+B. All images/media must be editable: - Desktop and mobile logo
+variants. - Favicon. - Hero/banner images. - Product images (front,
+back, details). - About page images. - Custom page images. - Promo
+images. - Other configurable icons/media. - Supported videos with
+size/type limits. - Image alt text, crop, focal point, position,
+ordering and replacement. - Show where an asset is used before
+deletion. - Safe archive/delete workflow for unused media. - If upload
+fails, preserve the old asset. - Do not allow broken media URLs to crash
+pages. - Use R2 for media; D1 stores references/metadata. - Optimize
+images (WebP/AVIF where supported), generate responsive sizes and avoid
+oversized originals where practical.
+
+C. Complete colour controls: - Primary/secondary backgrounds. - Text and
+muted text. - Accent. - Buttons and hover states. - Borders. - Header
+and footer. - Product cards. - Sale prices and badges. - Forms, popups,
+announcement bar. - Semantic status colours. - Colour picker and HEX
+input. - Centralized design tokens; changing one token must not
+unexpectedly alter unrelated elements.
+
+D. Typography: - Heading/body/button font families. - Font sizes,
+weights, letter spacing, line height, alignment and casing. -
+Desktop/mobile controls where useful. - Use fonts legally and
+efficiently; avoid loading many unnecessary font files.
+
+E. Layout controls: - Header height and logo size. - Content width. -
+Section height, padding and spacing. - Margins and alignment. - Product
+grid columns. - Image aspect ratio and focal position. - Button size,
+shape, border thickness and radius. - Section backgrounds. -
+Desktop/mobile visibility. - Supported animations and hover behaviour. -
+Do not provide arbitrary code/React editing in the visual builder.
+
+F. Header/footer designer: - Logo, navigation, dropdowns, search/cart
+icons. - Sticky header. - Announcement bar. - Mobile menu. - Footer
+columns, links, social icons, contact, newsletter and copyright. -
+Layout and styling controls.
+
+G. Section-based visual page builder: - Add, remove, duplicate, hide,
+reorder and edit sections. - Supported section types: Hero, Featured
+Products, New Arrivals, Promo Banner, Product Collection, Brand Intro,
+Image + Text, Newsletter, Testimonials, FAQ, Custom Content,
+Spacer/Divider. - Initially exactly two homepage featured products,
+editable later. - Edit section content, media, layout, spacing, fonts,
+colours and backgrounds. - Desktop/mobile preview. - Drag-and-drop
+ordering with accessible controls. - Save as draft, preview, publish,
+schedule where supported, version history and rollback. - Undo/redo
+where practical. - Warn about unsaved changes. - Do not allow arbitrary
+source code execution.
+
+H. Publishing and safety: - Draft must never appear on the live
+storefront. - Publish requires owner authorization. - Preview must
+reflect draft without making it public. - Rollback restores previous
+content/design safely. - Save/refresh must preserve changes. -
+Mobile-specific edits must not break desktop. - Add
+accessibility/contrast warnings. - Track asset usage before deletion. -
+Keep a safe fallback theme and content version.
+
+============================================================ 9.
+CHECKOUT, ORDER RECORDS AND STRICT 30-DAY DATA DELETION
+============================================================
+
+This is an explicit owner decision and must be implemented exactly, with
+the safety exceptions below.
+
+PRIMARY RETENTION RULE: - The retention clock starts when the order is
+first successfully received/created by the server (order received
+date/time), NOT when delivered. - Exactly 30 days after the order
+received timestamp, eligible customer order data must be permanently
+deleted from active systems. - Do not change this to 30 days after
+delivery. - Do not keep completed order details for 90 days or one
+year. - The owner specifically wants customer/order data removed after
+30 days to minimize database storage and avoid paid upgrades.
+
+Customer/order data eligible for deletion after 30 days includes, where
+no exception applies: - Customer name, phone, email and delivery address
+associated with the order. - Individual order line details, quantities,
+product/variant snapshot and individual order history. - Transaction
+reference and uploaded payment evidence. - Order notes and other
+identifying order metadata. - Customer profile data that exists only
+because of that order. - Related temporary order records and unnecessary
+personal metadata. - Copies of eligible order data in active database
+tables, object storage, caches, exports and backups, subject to the
+backup deletion rules below.
+
+Do NOT delete the Owner’s business data under this rule: - Owner/admin
+account and authentication configuration. - Products, product designs,
+product photos, catalogue, prices and SKUs. - Inventory configuration
+and stock settings. - Website pages, text, layouts, images, logo, brand
+assets and theme. - Store settings, delivery settings, payment method
+configuration and business configuration. - Coupons/promotions
+configuration, SEO settings, feature flags and design-builder
+configuration. - Source code, deployment configuration and project
+documentation. - Non-identifying aggregate statistics that are genuinely
+needed for business analytics, provided they cannot reasonably be used
+to reconstruct an individual customer/order.
+
+EXCEPTIONS / LEGAL AND OPERATIONAL HOLDS: - Do not automatically delete
+an order while its payment verification is pending, refund is pending,
+complaint/dispute is open, chargeback or fraud investigation is active,
+or a documented legal/accounting hold applies. - Such a record becomes
+eligible for deletion after the hold is explicitly resolved and any
+legally required retention period is satisfied. The system must make the
+hold visible to the Owner and record why it exists. - Do not invent
+legal retention requirements. Make retention settings transparent and
+configurable only where lawful; the owner should be prompted to confirm
+local legal/accounting obligations before enabling automated deletion in
+production. - Do not use an exception as an excuse to retain every order
+indefinitely. Every hold must have a reason, creation time, responsible
+owner action and review/removal path. - When a hold is removed,
+recalculate eligibility and delete as soon as permitted by policy.
+
+AGGREGATE ANALYTICS: - Before deleting individual order details, update
+or verify non-identifying aggregate totals needed for sales trend
+reporting, such as daily totals, product-level units/revenue aggregates
+and monthly summary metrics. - Aggregates must not contain names, phone
+numbers, addresses, transaction IDs or individual order references. -
+Avoid small-group or detailed dimensions that could re-identify a
+customer. - Do not claim historical individual invoices or customer
+purchase histories remain available after deletion. - Display a clear
+notice in admin: “Individual order details are automatically deleted 30
+days after receipt unless a documented hold applies. Only eligible
+non-identifying aggregate statistics may remain.”
+
+BACKUP DELETION CONSISTENCY: - A backup must not become a loophole that
+keeps deleted customer order data forever. - Daily automatic backups may
+be used for disaster recovery, but backups containing personal/order
+data must have a short rolling retention (recommended maximum 7 days)
+and be securely expired. - Any backup copy, export, temporary file or
+cache containing an order must be subject to the same deletion
+deadline. - Keep a non-identifying purge manifest/tombstone containing
+only the minimum technical identifiers and deletion timestamp needed to
+reapply deletions after restore; do not retain customer details in this
+manifest. - After restoring a backup, replay the purge manifest and run
+the retention cleanup before exposing restored data to users or
+admins. - Periodic owner-downloadable backups must exclude expired order
+data and must not preserve data beyond the approved retention period. -
+If an external copy is created, show the owner what it contains and its
+expiry date. - Verify deletion from D1 and R2 and relevant
+caches/exports. Where provider backup internals cannot be individually
+purged, use short retention plus purge-on-restore and disclose the exact
+limitation to the owner. - Never say data is permanently deleted from
+every underlying provider layer unless the implementation and provider
+behaviour support that claim.
+
+AUTOMATED RETENTION ENGINE: - Run a scheduled daily retention job using
+Cloudflare Workers Cron Triggers or another free compatible mechanism
+verified at implementation time. - Process records in small batches to
+avoid timeouts and database overload. - Use indexed
+created_at/received_at fields. - Be idempotent: running twice must not
+corrupt data or delete unrelated records. - Log counts and result status
+without logging customer personal information. - Retry safely after
+transient failures. - Send an admin dashboard warning if cleanup
+fails. - Never delete records if the retention date is missing or
+ambiguous; flag for owner review. - Test with synthetic data before
+production. - Add dry-run mode and an owner-visible preview of what will
+be deleted. - The owner can inspect cleanup history and exception
+holds. - The scheduled job must not delete products, designs, website
+content or owner configuration.
+
+============================================================ 10. SMART
+STORAGE AND DATABASE PROTECTION SYSTEM
+============================================================
+
+Implement “ETHEREAL Smart Storage & Order Lifecycle Management System”.
+
+Core principle: - D1 stores current operational structured data and
+compact records. - R2 stores media and permitted backups/exports. -
+Eligible order data is deleted after 30 days under the retention policy
+above; do not archive it indefinitely. - Only non-identifying aggregate
+analytics remain after order deletion. - Keep the application operating
+safely within free-tier targets.
+
+D1 internal production budget: - Target normal operating usage around
+200 MB. - At 100 MB: start monitoring and show usage. - At 150 MB:
+warning and cleanup diagnostics. - At 200 MB: review table growth, run
+eligible cleanup and notify Owner. - At 250 MB: strong warning,
+intensive diagnostics and block unnecessary data growth. - At 300 MB:
+critical protection mode; restrict non-essential writes and large
+imports. - At 350 MB: emergency mode; stop non-essential database
+writes, preserve essential checkout safety, notify Owner and provide
+export/cleanup diagnostics. - Never wait until the provider limit is
+reached. - These are application-level thresholds, not Cloudflare
+limits. - Do not make up exact live usage if the API does not expose it.
+Display estimated/last-checked values clearly. - Production target 200
+MB; development target 50 MB; combined D1 planned target below 400 MB.
+Verify current provider/account limits before final deployment.
+
+R2 internal budget: - Verify current free allowance before deployment;
+historically 10 GB-month. - Internal target: remain comfortably below
+free allowance. - Warn at 5 GB, stronger warning at 6 GB, critical at 7
+GB or earlier if current free allowance is lower. - Optimize images and
+generate responsive derivatives. - Prevent duplicate uploads by content
+hash where appropriate. - Clean orphaned temporary uploads after a safe
+grace period. - Do not delete an asset still referenced by a live
+page/product. - Show asset usage locations before deletion. - Keep
+historical order data out of long-term R2 archives due to the 30-day
+deletion rule.
+
+Storage controls: - Use pagination and indexed queries. - Avoid storing
+duplicate JSON blobs or repeated copies of the same image. - Keep audit
+logs minimal and free of customer personal information where possible. -
+Store media binaries in R2, not D1. - Avoid storing base64 image data in
+D1. - Compress/resize images and validate upload types/sizes. - Avoid
+unbounded logs, caches, temporary files and exports. - Provide a storage
+dashboard for D1, R2, media, backups, temporary files, archive/retention
+cleanup and last backup status. - Provide warnings at 70%, 85%, 95% of
+the applicable verified quota as well as the internal thresholds. - No
+paid plan or service may be enabled automatically.
+
+SAFE OPERATING MODE: - If storage approaches a critical threshold, block
+non-essential operations first: bulk imports, unnecessary analytics
+detail, temporary exports, extra media variants, optional logs and
+non-essential writes. - Do not silently drop or falsely confirm an
+order. - Checkout must perform preflight checks and use atomic database
+operations. - If a new order cannot be safely persisted, show a clear
+retry/support message and do not charge/confirm or falsely reserve
+stock. - Never delete the owner’s products, catalogue, website design,
+settings or branding to free space. - Never delete order records before
+the 30-day eligibility time or while a documented hold is active. - Give
+the owner an export and recovery path. - Explain that software cannot
+guarantee the free plan will never be exceeded; it can monitor, minimize
+usage and fail safely.
+
+============================================================ 11.
+SECURITY, LOGIN AND PERMISSIONS
+============================================================
+
+Initial use: Owner only. Future-ready roles: - Owner. - Admin. - Product
+Manager. - Order Manager. - Custom roles/permissions. - Staff management
+disabled initially.
+
+Authentication: - Support Google sign-in and email/password. - Owner can
+enable/disable sign-in methods. - At least one secure method must remain
+enabled. - Secure reset/recovery and backup codes. - Two-factor
+authentication configurable; recommended default ON if supported
+securely. - Recovery codes and re-authentication before disabling 2FA or
+changing critical security settings. - Audit security-sensitive
+changes. - Do not implement fake authentication or store passwords in
+plaintext. - Use a secure supported authentication approach compatible
+with Cloudflare and the free-only constraint. If an external provider
+has limitations or paid requirements, explain and obtain approval rather
+than pretending.
+
+Authorization: - Backend-enforced authorization for every protected
+endpoint. - Never rely only on hiding frontend buttons. - Default-deny
+access. - Protect owner-only actions: publish, delete, refund, payment
+verification, retention override, restore, security changes,
+billing-related settings. - Re-authenticate for critical destructive
+operations. - Record audit events without unnecessary customer personal
+data.
+
+Security requirements: - Validate and sanitize all inputs. - Prevent SQL
+injection, XSS, CSRF where applicable, brute force and abuse. - Rate
+limit sensitive endpoints. - Secure cookies/session handling. - Restrict
+upload MIME types, file sizes and file names; do not trust file
+extensions. - Do not expose secrets in frontend bundles or GitHub. -
+Avoid leaking customer data in logs, errors, URLs or analytics. -
+Customer tracking must reveal only their own order using order number
+plus phone or another secure verification mechanism while the record is
+retained. - Do not reveal other customers’ records. - Add secure headers
+and sensible CSP where compatible. - No fake security claims.
+
+============================================================ 12.
+BACKUPS, RESTORE AND RECOVERY
+============================================================
+
+-   Daily automatic database backup, using a free compatible method
+    verified during implementation.
+-   Cloud backup plus periodic downloadable owner backup.
+-   Backup must be encrypted where practical and access restricted.
+-   Backup success/failure visible in admin.
+-   Test restore process and document it.
+-   Keep backup retention consistent with the 30-day order deletion
+    rule. Recommended rolling backup retention no longer than 7 days for
+    snapshots containing personal/order data.
+-   Sanitized backups may preserve owner business configuration,
+    products, website design and non-identifying aggregate analytics.
+-   Restoring must replay deletion manifests and retention rules before
+    the system goes live.
+-   Never overwrite production data without explicit owner confirmation
+    and a pre-restore backup.
+-   Provide guided recovery and manual restore instructions.
+-   Test restore in a separate development environment first.
+-   Explain the difference between D1 Time Travel and independent
+    backups. Time Travel is short-term point-in-time recovery, not a
+    substitute for backups; restoring the entire database can also
+    revert newer legitimate changes.
+-   Do not assume Time Travel retention/availability; verify current D1
+    documentation.
+-   Do not retain customer/order data indefinitely inside backup files.
+
+============================================================ 13.
+PUBLISHING, SEO, MARKETING AND STORE SETTINGS
+============================================================
+
+Publishing: - Draft, preview, publish, optional scheduling and version
+history. - Draft never appears live. - Rollback with owner
+confirmation. - Save/refresh persistence. - Track who published and
+when.
+
+SEO: - Per-page title, description, slug, canonical where appropriate,
+image alt text, social preview. - Sitemap and robots configuration. -
+Open Graph/social sharing metadata. - Structured data only when
+accurate. - No fake reviews or fabricated ratings.
+
+Marketing: - Announcement bar, popups, newsletter capture, promo banners
+and social links. - Abandoned cart is future-ready; do not add paid
+email/SMS integration. - Manual WhatsApp click-to-chat links only
+initially. - Newsletter storage must follow privacy/retention rules and
+offer unsubscribe/deletion handling.
+
+Store settings: - PKR currency. - Asia/Karachi timezone. - Pakistan
+country default. - Delivery rates and estimates. - Payment methods and
+instructions. - Invoice templates. - Brand/contact/social details. -
+Maintenance mode. - Feature flags.
+
+Maintenance mode: - Owner can enable/disable. - Public customers see
+customizable maintenance page. - Admin remains accessible. - Only
+authorized owner can change mode. - Do not block essential health checks
+or admin recovery.
+
+Feature flags: - Enable/disable optional modules. - Backend must enforce
+flags, not just frontend visibility. - Turning a feature off must not
+delete its stored data. - Preserve future-ready categories, staff,
+returns, abandoned cart and other optional modules.
+
+============================================================ 14.
+MICRO-BUG PREVENTION AND REGRESSION TESTING SYSTEM
+============================================================
+
+Create a dedicated “Micro-Bug Prevention & Regression Testing System”.
+Every feature must include normal cases, edge cases and regression
+tests.
+
+Common micro-bugs to prevent: - Editing the wrong file. - Import/export
+mismatch. - Case-sensitive path errors. - Missing dependencies or
+incompatible versions. - Duplicate functions/components. - Incorrect
+TypeScript types or excessive use of any. - Dead code and dead
+buttons. - Broken navigation or 404. - Refresh/deep-link route
+failures. - Cart count mismatch. - Variant mismatch in cart. - Broken
+filters/search. - Missing loading/error states and repeated requests. -
+Form reset bugs. - Editing a product accidentally creates a duplicate. -
+Unsaved changes lost. - Image order not persisted. - Pagination resets
+filters. - Dashboard stale data. - Asia/Karachi timezone errors. - PKR
+rounding/money calculation errors. - Null/empty optional fields crashing
+the app. - Incorrect order retention deletion timing. - Backups
+reintroducing expired customer data. - Orphaned R2 files. - Storage
+usage reported inaccurately. - Unauthorized API calls. - Mobile keyboard
+hiding checkout controls.
+
+Testing checklist: - Refresh and deep-link route tests. - Browser
+back/forward navigation. - Double-click and retry protection. - Empty
+and invalid form validation. - Long text and missing-image layout. -
+Slow internet and network failure. - Mobile viewport and mobile
+keyboard. - Session expiry and re-authentication. - Concurrent stock
+purchase tests. - D1 transaction rollback tests. - R2 upload failure
+tests. - Failed publish and rollback tests. - Storage threshold
+simulation. - Retention dry-run, 30-day eligibility and exception hold
+tests. - Backup restore and purge-manifest replay tests. - Test that
+owner business data is never deleted by order cleanup. - Verify order
+data is deleted at 30 days from received timestamp, not delivery
+timestamp. - Verify unresolved disputes/payment holds prevent
+deletion. - Verify deleted order details cannot reappear after
+restore. - Verify no customer personal data remains in retained
+aggregate analytics. - Test all pages at desktop, tablet and mobile
+sizes.
+
+Rules: - Reproduce every bug before fixing when possible. - Add a
+regression test for every fixed bug. - Maintain a known bug log. -
+Critical unresolved bugs block stage completion. - Test actual browser
+behaviour, not only compilation. - No fake test results or claimed
+verification. - Run build, type checks, lint (if configured), automated
+tests and browser tests. - Re-test impacted features after every fix. -
+Do not introduce a new bug while fixing another. - Do not skip failure
+paths.
+
+============================================================ 15.
+DEVELOPMENT STAGES — FOLLOW IN ORDER
+============================================================
+
+This is ONE master prompt, but implementation must happen in controlled
+stages. Do not ask the owner to paste separate prompts. Continue through
+the stages in this single project, with clear checkpoints. Do not jump
+ahead while a stage has critical failures.
+
+STAGE 0 — FULL REVIEW AND IMPLEMENTATION PLAN - Read this complete
+prompt. - Inspect all four design reference images. - Inspect connected
+GitHub repository and current project state. - Do not overwrite existing
+work without understanding it. - Create DESIGN_REFERENCE_ANALYSIS.md. -
+Create PROJECT_STATUS.md and CURRENT_HANDOVER.md. - Produce a concise
+architecture plan, file structure, database plan, Cloudflare bindings
+plan, environment plan, security plan and test plan. - Identify any
+unavoidable assumptions. Use sensible defaults for minor details; do not
+ask endless questions. - If a truly blocking decision is missing, ask
+one focused question only. Otherwise proceed.
+
+STAGE 1 — PROJECT FOUNDATION - Set up clean repository structure for
+storefront, admin, Worker/API and shared types/utilities. - Configure
+React, TypeScript, styling and routing. - Configure development and
+production environments. - Add environment variable examples and setup
+guide. - Add GitHub Actions CI for install, typecheck, lint, tests and
+production builds. - Add Cloudflare Pages/Workers configuration. - Add
+secure secret handling. - Commit/checkpoint after successful stage. -
+Test local startup and CI.
+
+STAGE 2 — DESIGN SYSTEM AND CUSTOMER STOREFRONT - Implement design
+tokens based on four reference images. - Match Home, Shop, Product
+Details and Cart as closely as possible. - Implement responsive
+layouts. - Build all other required pages in the same visual language. -
+Use real components and editable content/media bindings. - Implement
+product browse, variant selection and cart interactions. - Test
+desktop/tablet/mobile and compare screenshots against reference
+images. - Fix visual mismatches before proceeding. - Checkpoint in
+GitHub.
+
+STAGE 3 — ADMIN PANEL AND COMPLETE VISUAL MANAGEMENT - Implement secure
+owner admin shell and navigation. - Build dashboard, products,
+inventory, customers, orders and settings interfaces. - Implement
+complete text/media/colour/typography/layout/header/footer controls. -
+Implement section-based visual page builder. - Implement desktop/mobile
+preview, drafts, publishing, version history and rollback. - Ensure
+changes persist after refresh and appear on storefront only after
+publish. - Test every control; no dead buttons. - Checkpoint in GitHub.
+
+STAGE 4 — BACKEND, D1, R2 AND DATA MODEL - Implement Worker API. -
+Create normalized D1 schema, indexes, migrations and constraints. -
+Implement D1 and R2 access through server-side code. - Implement media
+upload/validation/optimization and asset references. - Implement
+environment isolation. - Implement feature flags with backend
+enforcement. - Implement storage monitoring and internal thresholds. -
+Implement backup and restore foundations. - Checkpoint in GitHub.
+
+STAGE 5 — CHECKOUT, ORDERS, STOCK AND PAYMENTS - Implement guest
+checkout and validation. - Implement atomic order creation and stock
+reservation. - Implement duplicate protection/idempotency. - Implement
+COD and manual payment workflows. - Implement order statuses,
+cancellation rules, tracking and invoices. - Implement payment
+verification and audit. - Implement customer internal records. - Test
+concurrency, retries, failures, totals and privacy. - Checkpoint in
+GitHub.
+
+STAGE 6 — RETENTION, STORAGE PROTECTION, SECURITY AND RECOVERY -
+Implement exact 30-day order retention policy from order received
+timestamp. - Implement exception holds and owner-visible review. -
+Implement daily scheduled cleanup in safe batches. - Implement deletion
+consistency for D1, R2, exports, caches and backups. - Implement
+non-identifying aggregates before deletion. - Implement purge manifest
+and purge-on-restore. - Implement storage dashboards, warnings and safe
+mode. - Implement security hardening, auth, 2FA/recovery where supported
+and backend permissions. - Implement daily backups, short backup
+retention and tested restore. - Test all destructive actions in
+development using synthetic data. - Checkpoint in GitHub.
+
+STAGE 7 — SEO, ANALYTICS, CONTENT, POLISH AND ACCESSIBILITY - Complete
+SEO and metadata. - Complete reports and aggregate analytics. - Complete
+marketing and store settings. - Complete accessibility and performance
+work. - Confirm all customer-facing text and media are editable. -
+Checkpoint in GitHub.
+
+STAGE 8 — DEPLOYMENT AND END-TO-END VERIFICATION - Verify current
+Cloudflare free plan limits and account billing configuration. -
+Create/verify D1 production and development databases. - Create/verify
+R2 buckets and permissions. - Deploy Worker API, storefront and admin
+separately. - Configure environment variables/secrets securely. - Verify
+API URLs and CORS/security. - Verify GitHub deployment workflow and
+correct branch. - Test production website and admin in a real browser. -
+Test complete customer purchase journey using safe test data. - Test
+admin product edit, image replacement, design publish, order management
+and storage dashboard. - Verify mobile, tablet and desktop. - Verify no
+console/runtime errors, broken images or dead buttons. - Verify no
+accidental paid services or billing changes. - Verify all data retention
+and backup rules. - Do not claim deployment succeeded until live URLs
+are actually opened and tested. - Provide final URLs, setup guide, owner
+operating guide, known limitations and remaining tasks. - Final GitHub
+checkpoint.
+
+============================================================ 16. PROJECT
+CONTINUITY AND AI STUDIO CONTEXT MANAGEMENT
+============================================================
+
+AI Studio may have context limits. Never rely on chat memory alone.
+
+Maintain these files throughout development: - PROJECT_STATUS.md —
+stages, completed work, pending work, failures, test results and current
+state. - CURRENT_HANDOVER.md — exact next steps, current branch,
+important files, environment details (never secrets), commands, known
+issues and how to resume. - DESIGN_REFERENCE_ANALYSIS.md — observations
+from the four reference images and visual acceptance criteria. -
+ARCHITECTURE.md — system architecture and data flow. -
+DATABASE_SCHEMA.md — tables, relationships, indexes, migrations and
+retention rules. - SETUP_AND_DEPLOYMENT.md — beginner-friendly setup,
+GitHub, Cloudflare and environment configuration. - OWNER_GUIDE.md — how
+to use the admin panel and manage products/orders/design. - TEST_PLAN.md
+and BUG_LOG.md — test coverage and known bugs. -
+DATA_RETENTION_POLICY.md — exact 30-day policy, exceptions and backup
+deletion consistency.
+
+After each stage: 1. Update project documentation. 2. Record what was
+actually completed. 3. Record commands and test results. 4. Record
+unresolved issues. 5. Commit/checkpoint to GitHub. 6. Update
+CURRENT_HANDOVER.md with the exact next action.
+
+If context is about to run out: - Stop at a safe checkpoint. - Update
+all handover/status files. - Do not start a large unfinished change. -
+Do not pretend the project is complete. - Resume from the actual
+repository and handover files in the next session. - Do not ask the
+owner to repeat requirements already in this prompt or project
+documentation.
+
+============================================================ 17. STRICT
+PROHIBITIONS
+============================================================
+
+-   Do not ignore or silently alter finalized requirements.
+-   Do not redesign the four reference pages into a different style.
+-   Do not use a generic Shopify template.
+-   Do not build customer accounts/login.
+-   Do not build a customer-facing gym/member app or unrelated system.
+-   Do not use Firebase or Supabase for this project.
+-   Do not store media binaries in D1.
+-   Do not expose database credentials or privileged keys in frontend
+    code.
+-   Do not use paid services or enable paid usage without explicit
+    approval.
+-   Do not silently change the 30-day order deletion rule.
+-   Do not calculate the 30 days from delivery; calculate from order
+    received/created timestamp.
+-   Do not delete owner business data during customer/order cleanup.
+-   Do not retain eligible customer order data indefinitely in backups
+    or exports.
+-   Do not delete orders that are under a documented unresolved hold.
+-   Do not delete products, branding, website designs, settings or owner
+    configuration to save storage.
+-   Do not claim that archive/backup/restore/2FA/Google login/payment
+    integration works unless implemented and tested.
+-   Do not invent live usage metrics, prices, plan limits or deployment
+    success.
+-   Do not rewrite working code unnecessarily.
+-   Do not replace an existing working project with a new project
+    without explicit approval.
+-   Do not skip tests, critical bugs or deployment verification.
+-   Do not mark a stage complete with critical bugs remaining.
+-   Do not use arbitrary custom code execution in the visual builder.
+-   Do not make customer-facing claims about delivery guarantees,
+    payment verification or legal rights that the system cannot support.
+
+============================================================ 18. FINAL
+ACCEPTANCE CRITERIA
+============================================================
+
+The project is complete only when all applicable criteria are verified:
+
+VISUAL: - Four reference pages closely match supplied images. - Other
+pages follow the same design language. - Responsive
+desktop/tablet/mobile. - All important website text, colours, images,
+logos, layout and sections are editable from admin. - Image replacement
+and content publishing persist after refresh.
+
+FUNCTIONAL: - Product and variant management works. - Stock and sold-out
+states work. - Cart and guest checkout work. - COD and manual payment
+workflows work. - Duplicate order protection works without blocking
+genuine repeat orders. - Order statuses and cancellation rules work. -
+Invoice formats work. - Admin dashboard and analytics work. - Customer
+data is not exposed to other customers.
+
+DATA AND RETENTION: - D1 stores structured data; R2 stores media. - No
+frontend direct privileged database access. - Exact 30-day deletion from
+order received timestamp is tested. - Pending disputes/refunds/payment
+holds prevent deletion. - Owner business data is never deleted by order
+cleanup. - Non-identifying aggregates remain where appropriate. -
+Backups, exports, caches and restores cannot silently reintroduce
+expired order data. - Storage monitoring and safe mode work. - No fake
+live usage values.
+
+SECURITY: - Backend permissions work. - Secrets are not committed or
+exposed. - Owner-only actions are protected. - Upload validation and
+rate limits work. - Security changes are audited.
+
+QUALITY: - Build, type checks, tests and browser checks pass. - Critical
+bugs are resolved. - No dead buttons or fake integrations. - No major
+console/runtime errors. - GitHub Actions passes. - Live deployment is
+opened and tested. - Setup and owner guides are complete. - Project
+status and handover documents are current.
+
+============================================================ 19. HOW TO
+START ============================================================
+
+Now begin with STAGE 0.
+
+First read this entire prompt and inspect the four attached design
+reference images. Then inspect the connected GitHub repository and
+current files. Do not immediately generate a new generic website.
+Prepare the implementation plan and project documentation, then proceed
+stage by stage.
+
+The owner wants you to do the work, not merely describe how it could be
+done. Make reasonable technical decisions independently, explain
+important blockers in simple language, and ask only when an owner
+decision is genuinely required.
+
+Keep the project faithful to the ETHEREAL visual references, secure,
+responsive, maintainable, free-tier-first, and fully manageable from the
+admin panel.
+
+END OF MASTER PROMPT
+
+
+============================================================
+20. OWNER-PROVIDED FOUR REFERENCE IMAGES — ADDITIONAL NON-NEGOTIABLE INSTRUCTIONS
+============================================================
+
+The four images supplied by the Owner represent these pages: Home, Shop, Product Details and Cart. Identify each image by its actual visible page content; do not assume the attachment order is the page order.
+
+A. HOMEPAGE FEATURED PRODUCTS MUST BE OWNER-CONTROLLABLE
+- The supplied Home reference currently shows exactly two featured products: “The Blade” and “I Rejected Humanity”. Reproduce these two positions/items as the initial visual/content example so the homepage matches the reference.
+- IMPORTANT: these are not permanently fixed products. The Owner must be able to choose ANY existing published products from the product catalogue and assign, replace, remove, reorder or feature them in the homepage Featured Products section through the admin panel.
+- The Owner must be able to choose which products appear, not merely edit the names or images of the two original examples.
+- The Owner must be able to change the number of featured products and the section heading/eyebrow text, layout, order, visibility and spacing through the visual builder.
+- Initially display two products to match the reference. The Owner may later select one, two, three, four or another reasonable number supported by the responsive layout.
+- Featured products must reference the actual product records. Do not create duplicate hardcoded product entries for the homepage.
+- Changes made in admin must appear on the live homepage only after publishing, and must persist after refresh.
+
+B. ALL WEBSITE BACKGROUND IMAGES MUST BE REPLACEABLE
+- The supplied references use large dark anime/gothic artwork as page and section backgrounds, including the hero artwork and banner-style backgrounds.
+- Every background image used anywhere on the storefront must be manageable from the admin panel, including homepage hero, Shop banner, Product Details banner/background, Cart banner/background, other page banners, section backgrounds, custom pages and mobile-specific backgrounds.
+- Do not hardcode background image URLs in CSS or components.
+- Store each background as an editable media reference/configuration field managed through the admin media library and stored in R2, with its reference/metadata stored in D1.
+- Provide controls to upload, replace, remove, choose a focal point, adjust position, choose cover/contain behaviour where appropriate, and set desktop/mobile image variants.
+- Provide a safe fallback when an image is missing or an upload fails. A failed replacement must not destroy the currently published image.
+- Show where each background asset is used before allowing deletion. Never delete an image still referenced by a published or draft page.
+- Keep text contrast and readability checks when a background is replaced.
+
+C. THE REFERENCE IMAGES ARE NOT THE COMPLETE FEATURE CHECKLIST
+- Treat the four supplied images as the visual/design reference, NOT as a complete list of all website features, pages, content, controls or functional requirements.
+- Implement every additional feature and requirement specified elsewhere in this Master Prompt even if it is not visible in the four images.
+- Examples of required items that may not appear in the references include checkout fields and validation, order confirmation, order tracking, payment verification, customer/order retention, admin dashboard, product and stock management, visual builder, SEO, security, backups, storage monitoring, responsive mobile navigation, maintenance mode, policies, accessibility and audit history.
+- Do not omit a required feature merely because it is absent from a screenshot.
+- Do not interpret “same-to-same design” as permission to omit functionality. The correct outcome is: reference-faithful appearance for the four shown pages PLUS all other functionality and pages required by this prompt.
+- For elements not shown in the references, use the same ETHEREAL visual language and the detailed functional specifications in this prompt. Make sensible design decisions consistent with the reference system.
+- If a prompt requirement and a reference screenshot appear to differ, preserve the screenshot's visual direction while implementing the more detailed functional requirement. Do not silently discard either requirement. Record any unavoidable conflict in PROJECT_STATUS.md and choose the implementation that satisfies both where possible.
+
+D. REFERENCE IMAGE REVIEW AND ACCEPTANCE
+- Before implementation, create a page-by-page checklist from all four images.
+- Explicitly identify the Home page's two initial featured products and ensure they are editable product selections in admin.
+- Identify every visible background/hero/banner artwork and make it replaceable from admin.
+- Compare implemented screenshots with the supplied references during browser testing.
+- Verify that replacing a homepage featured product changes the live featured product after publish without changing the underlying catalogue record.
+- Verify that replacing a background image from admin updates the intended page/section only and does not unexpectedly change unrelated pages.
+- Verify desktop and mobile variants, responsive crops, text contrast, missing-image fallbacks and persistence after refresh.
+
+These instructions supplement and clarify the existing sections on visual reference matching, product management, complete website design control and the visual page builder. They do not replace or weaken any earlier requirement.
+
+END OF ADDITIONAL REFERENCE-IMAGE REQUIREMENTS
+
+
+===============================================================================
+FINAL PRECEDENCE REMINDER
+===============================================================================
+This base specification is preserved to retain the complete original product,
+design, admin, commerce, privacy, security, testing and delivery requirements.
+Where it mentions R2, R2 is superseded by the authoritative Cloudinary + private
+Backblaze B2 architecture at the beginning of this file. All other finalized
+requirements remain in force unless explicitly superseded by the amendment.
+Never expose secrets. Never invent unknown values. Never deploy production or
+perform destructive/paid actions without explicit owner approval.
+===============================================================================
+
+===============================================================================
+21. FINAL COMPLETION REPORT — REQUIRED AT THE END OF ALL WORK
+===============================================================================
+
+After you have completed all implementation, configuration, testing, deployment
+(if explicitly authorized), documentation and handover tasks that can be done
+without further owner input, do NOT simply stop or claim that everything is
+complete. Perform a final audit against this entire Master Prompt and then give
+the owner a clear, beginner-friendly FINAL COMPLETION REPORT.
+
+The report MUST:
+1. List what was actually completed, with evidence/status where possible.
+2. List what was tested and the actual test results. Never invent successful
+   tests, deployment status, URLs, credentials or provider configuration.
+3. List every remaining item, missing value, credential, URL, approval, manual
+   dashboard action, blocker or owner decision still required to finish the
+   project.
+4. For EACH remaining item, explain exactly where the owner can obtain it or
+   what exact action they must take, using simple step-by-step instructions.
+5. Clearly separate required blockers from optional recommendations.
+6. Explicitly state whether Google OAuth is fully implemented and configured.
+   If any OAuth value is still needed, name it precisely, including the exact
+   Authorized Redirect URI and Authorized JavaScript Origin derived from the
+   implemented callback route and verified deployment URLs. Do not guess these
+   URLs. If they cannot yet be determined, explain exactly what must be deployed
+   or inspected first.
+7. Confirm Development and Production D1 IDs, database bindings, B2 buckets,
+   environment variables and secrets are mapped to the correct environment.
+8. Identify any credential rotation or security action that remains incomplete.
+9. End with a direct question/request telling the owner exactly what additional
+   information, credentials (to be entered securely in the provider dashboard,
+   never pasted into chat), URLs, approvals or manual actions are still needed
+   from them to complete the remaining work. If nothing is needed from the owner,
+   explicitly say so.
+
+Do not ask the owner for information already present and verified in this file
+or in the actual connected project/provider configuration. Do not request secrets
+in AI Studio chat. Do not claim completion while any required blocker remains.
+===============================================================================
+END OF MASTER PROMPT — INCLUDING FINAL COMPLETION REPORT REQUIREMENT
+===============================================================================

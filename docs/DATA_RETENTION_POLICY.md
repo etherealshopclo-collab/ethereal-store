@@ -1,19 +1,39 @@
-# ETHEREAL — Strict 30-Day Data Retention & Backup Policy
+# ETHEREAL — 30-Day Data Retention & Privacy Policy
 
 ## 1. Core Retention Rule
-- The retention clock begins strictly at `orders.received_at` (server receipt timestamp), **not** `delivered_at`.
-- Exactly **30 days** after `received_at`, eligible customer/order PII is permanently deleted across D1 (`orders`, `order_items`, orphaned `customers`) and R2 (`payment_proof` screenshots).
 
-## 2. Exception Holds
-An order is **exempt** from automated deletion while any unresolved record exists in `order_holds` (or while `payment_status = 'Pending Verification'`):
-- `pending_payment`, `pending_refund`, `dispute`, `fraud_review`, `legal_accounting`.
-Every hold records `reason`, `created_at`, `created_by`, and resolution history. Once resolved, eligibility is recalculated immediately.
+Every customer order and linked guest profile (`orders`, `order_items`, `order_holds`, `customers`) and every private customer payment proof screenshot (`media_assets` under `proofs/*` in Backblaze B2) is automatically purged **exactly 30 days after the order receipt timestamp (`received_at`)**.
 
-## 3. Non-Identifying Aggregate Preservation
-Prior to purging expired orders, the retention engine verifies `daily_aggregates` and `product_aggregates` contain accurate non-identifying metrics (date, order count, units sold, gross revenue, verified receipts, estimated cost). Zero customer names, phones, addresses, transaction IDs, or order numbers remain.
+- Deletion is **never anchored** to shipping or delivery date (`delivered_at`). Even if an order took 14 days in transit, `retention_eligible_at = received_at + 30 days` unless an active legal/operational exception applies.
+- All timestamps are evaluated cleanly in UTC ISO-8601, while daily business statistics aggregate by **`Asia/Karachi` (`UTC+5`)** calendar days.
 
-## 4. Backup Deletion Consistency & Purge-on-Restore
-- Automatic daily backups containing recent order data expire after **7 days** maximum.
-- Every deleted order/R2 proof writes a minimal technical tombstone to `purge_manifest`.
-- Restoring any backup automatically replays `purge_manifest` and executes retention cleanup **before** exposing restored data to admins or customers.
-- Owner business data (products, variants, media assets, site designs, settings, coupons, feature flags) is **never** deleted by order retention cleanup.
+---
+
+## 2. Documented Exceptions (Holds & Unresolved Payments)
+
+During `runRetentionEngine()` (`apps/api/src/services/retention.ts`), an order is preserved past `retention_eligible_at` **only** if at least one of the following holds is active:
+1. Unresolved documented entry in `order_holds` (`resolved_at IS NULL`):
+   - `pending_payment`
+   - `pending_refund`
+   - `dispute`
+   - `fraud_review`
+   - `legal_accounting`
+2. Payment remains in `'Pending Verification'` status.
+
+Once all holds on that order are resolved in **Admin → Orders & Payments** (and payment is no longer pending verification), the next scheduled or manual retention run deletes the order, removes any orphaned guest `customers` row (with no remaining retained orders), and permanently deletes all Backblaze B2 versions of its payment proof (`deletePrivateObjectAllVersions`).
+
+---
+
+## 3. Business Data Preserved Forever
+
+Retention cleanup **never** deletes owner-owned business data:
+- `products`, `product_variants`, `product_images`, `categories`, `stock_movements`, `product_reviews`
+- `site_versions` (draft/published/archived design versions), `media_assets` (Cloudinary editorial/product imagery)
+- `coupons`, `shipping_zones`, `payment_methods`, `feature_flags`, `audit_logs`
+- Non-identifying aggregates (`daily_aggregates`, `product_aggregates`) — zero customer names, phones, addresses, or proof files.
+
+---
+
+## 4. Purge Manifest Tombstones (Backup Anti-Resurrection)
+
+Whenever retention deletes an order, customer profile, or payment proof key, a non-PII tombstone row (`entity_type`, `entity_id`, `storage_key`, `deleted_at`, `reason`) is written to `purge_manifest`. Restoring any encrypted backup automatically preserves tombstones and replays `replayPurgeManifest()` + `runRetentionEngine()` before completing, guaranteeing erased customer PII can never be resurrected by an older snapshot.

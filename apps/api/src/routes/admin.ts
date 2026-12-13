@@ -11,14 +11,19 @@ import type { Env } from '../types.js';
 import { listProducts } from '../services/catalog.js';
 import {
   bootstrapOwnerHandler,
+  buildCookieString,
+  buildSessionCookie,
   changePasswordHandler,
+  createAdminSession,
   disable2faHandler,
   enable2faHandler,
   getAuthStatusHandler,
   loginAdminHandler,
   logoutAdminHandler,
+  parseCookies,
   reauthAdminHandler,
   requireAdmin,
+  SESSION_TTL_HOURS,
   setup2faHandler,
 } from '../services/auth.js';
 import { loadOrderRecordById } from '../services/checkout.js';
@@ -26,15 +31,20 @@ import { runRetentionEngine } from '../services/retention.js';
 import {
   buildSanitizedOwnerExport,
   createEncryptedBackup,
+  deleteMediaAsset,
   findMediaUsages,
   getStorageReport,
   restoreFromBackup,
   uploadOrReplaceMedia,
 } from '../services/storage-backup.js';
-import { createDraftPreviewToken, pbkdf2Hash, randomHex, recordAuditLog, slugify } from '../services/utils.js';
+import { getPrivateObject } from '../services/b2-s3.js';
+import { constantTimeEqual, createDraftPreviewToken, pbkdf2Hash, randomHex, recordAuditLog, slugify } from '../services/utils.js';
 
 export function createAdminRoutes() {
   const admin = new Hono<{ Bindings: Env }>();
+  const OAUTH_STATE_COOKIE = 'eth_oauth_state';
+  const resolveAdminRedirectBase = (c: { env: Env }) =>
+    (c.env.ADMIN_APP_URL || '').trim().replace(/\/$/, '') || '/admin/';
 
   // --- Auth & Owner Bootstrap Routes ---
   admin.get('/auth/status', getAuthStatusHandler);
@@ -47,15 +57,21 @@ export function createAdminRoutes() {
   admin.post('/auth/2fa/disable', disable2faHandler);
   admin.post('/auth/password', changePasswordHandler);
 
-  // Google OAuth 2.0 callback foundation (enabled only when configured & googleLoginEnabled = true)
+  // Google OAuth 2.0 start + verified-account callback (strictly active when enabled & configured)
   admin.get('/auth/google/start', async (c) => {
     const flag = await c.env.DB.prepare(
       `SELECT enabled FROM feature_flags WHERE key = 'googleLoginEnabled'`
     ).first<{ enabled: number }>();
-    if (!flag || Number(flag.enabled) !== 1 || !c.env.GOOGLE_CLIENT_ID || !c.env.GOOGLE_REDIRECT_URI) {
+    if (
+      !flag ||
+      Number(flag.enabled) !== 1 ||
+      !c.env.GOOGLE_CLIENT_ID ||
+      !c.env.GOOGLE_CLIENT_SECRET ||
+      !c.env.GOOGLE_REDIRECT_URI
+    ) {
       return c.json({ error: 'Google sign-in is disabled or not configured in environment variables.' }, 403);
     }
-    const state = randomHex(16);
+    const state = randomHex(24);
     const params = new URLSearchParams({
       client_id: c.env.GOOGLE_CLIENT_ID,
       redirect_uri: c.env.GOOGLE_REDIRECT_URI,
@@ -64,31 +80,146 @@ export function createAdminRoutes() {
       state,
       prompt: 'select_account',
     });
+    c.header('Set-Cookie', buildCookieString(OAUTH_STATE_COOKIE, state, c.req.url, 600, 'Lax'));
     return c.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
   });
 
-  // --- Protected R2 Payment Proof Streaming ---
+  admin.get('/auth/google/callback', async (c) => {
+    const adminBase = resolveAdminRedirectBase(c);
+    const failRedirect = (reason: string) => {
+      const sep = adminBase.includes('?') ? '&' : '?';
+      c.header('Set-Cookie', buildCookieString(OAUTH_STATE_COOKIE, '', c.req.url, 0, 'Lax'));
+      return c.redirect(`${adminBase}${sep}auth_error=${encodeURIComponent(reason)}`);
+    };
+
+    const flag = await c.env.DB.prepare(
+      `SELECT enabled FROM feature_flags WHERE key = 'googleLoginEnabled'`
+    ).first<{ enabled: number }>();
+    if (
+      !flag ||
+      Number(flag.enabled) !== 1 ||
+      !c.env.GOOGLE_CLIENT_ID ||
+      !c.env.GOOGLE_CLIENT_SECRET ||
+      !c.env.GOOGLE_REDIRECT_URI
+    ) {
+      return failRedirect('Google sign-in is disabled or not configured.');
+    }
+
+    const oauthErr = c.req.query('error');
+    if (oauthErr) {
+      return failRedirect('Google sign-in was cancelled.');
+    }
+
+    const code = c.req.query('code') || '';
+    const state = c.req.query('state') || '';
+    const cookies = parseCookies(c.req.header('Cookie'));
+    const expectedState = cookies[OAUTH_STATE_COOKIE] || '';
+    if (!code || !state || !expectedState || !constantTimeEqual(state, expectedState)) {
+      return c.json({ error: 'Invalid or expired OAuth state parameter.' }, 400);
+    }
+
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code,
+        client_id: c.env.GOOGLE_CLIENT_ID,
+        client_secret: c.env.GOOGLE_CLIENT_SECRET,
+        redirect_uri: c.env.GOOGLE_REDIRECT_URI,
+        grant_type: 'authorization_code',
+      }).toString(),
+    });
+    if (!tokenRes.ok) {
+      return failRedirect('Could not verify authorization code with Google.');
+    }
+    const tokenJson = (await tokenRes.json().catch(() => ({}))) as { access_token?: string };
+    if (!tokenJson.access_token) {
+      return failRedirect('Google did not return an access token.');
+    }
+
+    const profileRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+      headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+    });
+    if (!profileRes.ok) {
+      return failRedirect('Unable to verify Google account profile.');
+    }
+    const profile = (await profileRes.json().catch(() => ({}))) as {
+      sub?: string;
+      email?: string;
+      email_verified?: boolean;
+    };
+    const email = (profile.email || '').trim().toLowerCase();
+    if (!profile.sub || !email || profile.email_verified !== true) {
+      return failRedirect('Google account email is not verified.');
+    }
+
+    // Never auto-create admin accounts from Google OAuth; user must already exist & be active
+    const userRow = await c.env.DB.prepare(`SELECT * FROM admin_users WHERE LOWER(email) = ?`)
+      .bind(email)
+      .first<Record<string, unknown>>();
+    if (!userRow || Number(userRow.is_active) !== 1) {
+      return failRedirect('This Google account is not authorized for ETHEREAL Admin.');
+    }
+
+    const role = String(userRow.role) as AdminRole;
+    if (role !== 'Owner') {
+      const staffFlag = await c.env.DB.prepare(
+        `SELECT enabled FROM feature_flags WHERE key = 'staffManagementEnabled'`
+      ).first<{ enabled: number }>();
+      if (!staffFlag || Number(staffFlag.enabled) !== 1) {
+        return failRedirect('Staff access is currently disabled by Owner.');
+      }
+    }
+
+    const existingSub = userRow.google_sub ? String(userRow.google_sub) : null;
+    if (existingSub && existingSub !== profile.sub) {
+      return failRedirect('Google account identity mismatch. Contact Store Owner.');
+    }
+    if (!existingSub) {
+      await c.env.DB.prepare(`UPDATE admin_users SET google_sub = ?, updated_at = ? WHERE id = ?`)
+        .bind(profile.sub, nowUtcIso(), userRow.id)
+        .run();
+    }
+
+    const { token } = await createAdminSession(
+      c.env,
+      String(userRow.id),
+      c.req.header('User-Agent') || null,
+      true
+    );
+    await recordAuditLog(c.env, String(userRow.id), email, 'admin_google_login', 'admin_user', String(userRow.id), {
+      role,
+    });
+
+    c.header('Set-Cookie', buildCookieString(OAUTH_STATE_COOKIE, '', c.req.url, 0, 'Lax'));
+    c.header('Set-Cookie', buildSessionCookie(token, c.req.url, SESSION_TTL_HOURS * 3600), { append: true });
+    return c.redirect(adminBase);
+  });
+
+  // --- Protected Backblaze B2 Payment Proof Streaming ---
   admin.get('/media/proof/:id', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Order Manager'] });
     if (auth instanceof Response) return auth;
     const id = c.req.param('id');
-    const row = await c.env.DB.prepare(`SELECT r2_key, mime_type FROM media_assets WHERE id = ?`)
+    const row = await c.env.DB.prepare(
+      `SELECT COALESCE(storage_key, r2_key) AS storage_key, mime_type FROM media_assets WHERE id = ?`
+    )
       .bind(id)
-      .first<{ r2_key: string; mime_type: string }>();
-    if (!row || !row.r2_key.startsWith('proofs/')) {
+      .first<{ storage_key: string; mime_type: string }>();
+    if (!row || !row.storage_key.startsWith('proofs/')) {
       return c.json({ error: 'Payment proof not found' }, 404);
     }
-    const obj = await c.env.MEDIA_BUCKET.get(row.r2_key);
-    if (!obj) return c.json({ error: 'Proof file missing from storage' }, 404);
+    const obj = await getPrivateObject(c.env, row.storage_key);
+    if (!obj) return c.json({ error: 'Proof file missing from private storage' }, 404);
     const headers = new Headers();
-    headers.set('content-type', row.mime_type || 'image/png');
+    headers.set('content-type', row.mime_type || obj.contentType || 'image/png');
     headers.set('cache-control', 'private, no-store');
-    return new Response(obj.body, { headers });
+    return new Response(obj.body as unknown as BodyInit, { headers });
   });
 
   // --- Dashboard KPIs & Overview ---
   admin.get('/dashboard', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Order Manager', 'Product Manager'] });
     if (auth instanceof Response) return auth;
 
     const dateFrom = c.req.query('from') || '';
@@ -183,14 +314,14 @@ export function createAdminRoutes() {
 
   // --- Products CRUD + CSV Import/Export ---
   admin.get('/products', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
     if (auth instanceof Response) return auth;
     const products = await listProducts(c.env, { includeNonPublished: true });
     return c.json({ products });
   });
 
   admin.post('/products', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
     if (auth instanceof Response) return auth;
 
     const body = (await c.req.json().catch(() => null)) as {
@@ -311,7 +442,7 @@ export function createAdminRoutes() {
   });
 
   admin.put('/products/:id', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
     if (auth instanceof Response) return auth;
     const id = c.req.param('id');
 
@@ -455,7 +586,7 @@ export function createAdminRoutes() {
   });
 
   admin.delete('/products/:id', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
     if (auth instanceof Response) return auth;
     const id = c.req.param('id');
 
@@ -482,7 +613,7 @@ export function createAdminRoutes() {
   });
 
   admin.get('/products/export', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
     if (auth instanceof Response) return auth;
     const products = await listProducts(c.env, { includeNonPublished: true });
     const header = 'sku,name,slug,price_pkr,sale_price_pkr,status,tags,sizes_stock';
@@ -500,7 +631,7 @@ export function createAdminRoutes() {
         escape(sizes),
       ].join(',');
     });
-    return new Response([header, ...lines].join('\n'), {
+    return new Response(`\uFEFF${[header, ...lines].join('\n')}`, {
       headers: {
         'content-type': 'text/csv; charset=utf-8',
         'content-disposition': 'attachment; filename="ethereal-products.csv"',
@@ -509,7 +640,7 @@ export function createAdminRoutes() {
   });
 
   admin.post('/products/import-preview', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
     if (auth instanceof Response) return auth;
 
     const body = (await c.req.json().catch(() => ({}))) as { rows?: Array<Record<string, string>> };
@@ -554,7 +685,7 @@ export function createAdminRoutes() {
   });
 
   admin.post('/products/import-commit', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
     if (auth instanceof Response) return auth;
 
     const storage = await getStorageReport(c.env);
@@ -602,7 +733,7 @@ export function createAdminRoutes() {
 
   // --- Reviews Moderation (Owner-Approved Only) ---
   admin.get('/reviews', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
     if (auth instanceof Response) return auth;
     const { results } = await c.env.DB.prepare(
       `SELECT pr.*, p.name AS product_name FROM product_reviews pr JOIN products p ON p.id = pr.product_id ORDER BY pr.created_at DESC`
@@ -611,7 +742,7 @@ export function createAdminRoutes() {
   });
 
   admin.post('/reviews', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
     if (auth instanceof Response) return auth;
     const body = (await c.req.json().catch(() => ({}))) as {
       productId?: string;
@@ -636,7 +767,7 @@ export function createAdminRoutes() {
   });
 
   admin.patch('/reviews/:id', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
     if (auth instanceof Response) return auth;
     const id = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as { isApproved?: boolean };
@@ -647,7 +778,7 @@ export function createAdminRoutes() {
   });
 
   admin.delete('/reviews/:id', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
     if (auth instanceof Response) return auth;
     await c.env.DB.prepare(`DELETE FROM product_reviews WHERE id = ?`).bind(c.req.param('id')).run();
     return c.json({ ok: true });
@@ -655,7 +786,7 @@ export function createAdminRoutes() {
 
   // --- Categories (Backend-Enforced Feature Flag) ---
   admin.get('/categories', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
     if (auth instanceof Response) return auth;
     const flag = await c.env.DB.prepare(`SELECT enabled FROM feature_flags WHERE key = 'categoriesEnabled'`).first<{
       enabled: number;
@@ -665,7 +796,7 @@ export function createAdminRoutes() {
   });
 
   admin.post('/categories', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
     if (auth instanceof Response) return auth;
     const flag = await c.env.DB.prepare(`SELECT enabled FROM feature_flags WHERE key = 'categoriesEnabled'`).first<{
       enabled: number;
@@ -686,7 +817,7 @@ export function createAdminRoutes() {
 
   // --- Inventory & Stock Movements ---
   admin.get('/inventory', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
     if (auth instanceof Response) return auth;
     const { results: variants } = await c.env.DB.prepare(
       `SELECT pv.*, p.name AS product_name, p.status AS product_status
@@ -705,7 +836,7 @@ export function createAdminRoutes() {
   });
 
   admin.post('/inventory/adjust', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
     if (auth instanceof Response) return auth;
     const body = (await c.req.json().catch(() => ({}))) as {
       variantId?: string;
@@ -755,7 +886,7 @@ export function createAdminRoutes() {
 
   // --- Orders, Payment Verification, Holds & Corrections ---
   admin.get('/orders', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Order Manager'] });
     if (auth instanceof Response) return auth;
 
     const q = (c.req.query('q') || '').trim().toLowerCase();
@@ -801,7 +932,7 @@ export function createAdminRoutes() {
   });
 
   admin.get('/orders/:id', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Order Manager'] });
     if (auth instanceof Response) return auth;
     const order = await loadOrderRecordById(c.env, c.req.param('id'));
     if (!order) return c.json({ error: 'Order not found' }, 404);
@@ -809,7 +940,7 @@ export function createAdminRoutes() {
   });
 
   admin.patch('/orders/:id/status', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Order Manager'] });
     if (auth instanceof Response) return auth;
     const id = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as {
@@ -823,6 +954,12 @@ export function createAdminRoutes() {
 
     const order = await loadOrderRecordById(c.env, id);
     if (!order) return c.json({ error: 'Order not found' }, 404);
+    if (order.fulfilmentStatus === 'Cancelled' && nextStatus !== 'Cancelled') {
+      return c.json(
+        { error: 'Cancelled orders have already restored stock and cannot be re-opened.' },
+        400
+      );
+    }
 
     const now = nowUtcIso();
     const stmts: D1PreparedStatement[] = [
@@ -919,7 +1056,7 @@ export function createAdminRoutes() {
   });
 
   admin.patch('/orders/:id/courier', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Order Manager'] });
     if (auth instanceof Response) return auth;
     const id = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as {
@@ -1002,12 +1139,30 @@ export function createAdminRoutes() {
         ? Math.max(0, Math.round(Number(body.deliveryPaisa)))
         : order.deliveryPaisa;
     const newTotal = Math.max(0, order.subtotalPaisa - newDiscount + newDelivery);
+    const deltaPaisa = newTotal - order.totalPaisa;
+    const now = nowUtcIso();
+    const dateKey = getKarachiDateKey(order.receivedAt);
 
-    await c.env.DB.prepare(
-      `UPDATE orders SET discount_paisa = ?, delivery_paisa = ?, total_paisa = ? WHERE id = ?`
-    )
-      .bind(newDiscount, newDelivery, newTotal, id)
-      .run();
+    const stmts: D1PreparedStatement[] = [
+      c.env.DB.prepare(
+        `UPDATE orders SET discount_paisa = ?, delivery_paisa = ?, total_paisa = ? WHERE id = ?`
+      ).bind(newDiscount, newDelivery, newTotal, id),
+    ];
+    if (deltaPaisa !== 0) {
+      stmts.push(
+        c.env.DB.prepare(
+          `UPDATE daily_aggregates
+           SET gross_revenue_paisa = MAX(0, gross_revenue_paisa + ?),
+               verified_receipts_paisa = CASE
+                 WHEN ? = 'Verified' THEN MAX(0, verified_receipts_paisa + ?)
+                 ELSE verified_receipts_paisa
+               END,
+               updated_at = ?
+           WHERE date_karachi = ?`
+        ).bind(deltaPaisa, order.paymentStatus, deltaPaisa, now, dateKey)
+      );
+    }
+    await c.env.DB.batch(stmts);
 
     await recordAuditLog(c.env, auth.user.id, auth.user.email, 'order_total_corrected', 'order', id, {
       previousTotalPaisa: order.totalPaisa,
@@ -1023,7 +1178,7 @@ export function createAdminRoutes() {
 
   // --- Retained Customers & Newsletter ---
   admin.get('/customers', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Order Manager'] });
     if (auth instanceof Response) return auth;
     const { results } = await c.env.DB.prepare(
       `SELECT c.*, COUNT(o.id) AS active_orders_count, COALESCE(SUM(o.total_paisa), 0) AS total_spent_paisa
@@ -1041,7 +1196,7 @@ export function createAdminRoutes() {
   });
 
   admin.get('/marketing/subscribers', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin'] });
     if (auth instanceof Response) return auth;
     const { results } = await c.env.DB.prepare(
       `SELECT * FROM newsletter_subscribers ORDER BY subscribed_at DESC LIMIT 300`
@@ -1050,7 +1205,7 @@ export function createAdminRoutes() {
   });
 
   admin.post('/marketing/subscribers/:id/unsubscribe', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin'] });
     if (auth instanceof Response) return auth;
     await c.env.DB.prepare(`UPDATE newsletter_subscribers SET status = 'unsubscribed', unsubscribed_at = ? WHERE id = ?`)
       .bind(nowUtcIso(), c.req.param('id'))
@@ -1060,14 +1215,14 @@ export function createAdminRoutes() {
 
   // --- Coupons / Promotions ---
   admin.get('/coupons', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin'] });
     if (auth instanceof Response) return auth;
     const { results } = await c.env.DB.prepare(`SELECT * FROM coupons ORDER BY created_at DESC`).all();
     return c.json({ coupons: results });
   });
 
   admin.post('/coupons', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin'] });
     if (auth instanceof Response) return auth;
     const body = (await c.req.json().catch(() => ({}))) as {
       code?: string;
@@ -1080,6 +1235,21 @@ export function createAdminRoutes() {
     };
     const code = (body.code || '').trim().toUpperCase();
     if (!code) return c.json({ error: 'Coupon code is required.' }, 400);
+    const discountType = body.discountType || 'percentage';
+    if (!['percentage', 'fixed', 'free_shipping'].includes(discountType)) {
+      return c.json({ error: 'Invalid discount type.' }, 400);
+    }
+    const discountValue = Math.max(0, Math.round(Number(body.discountValue ?? 0)));
+    if (discountType === 'percentage' && (discountValue <= 0 || discountValue > 100)) {
+      return c.json({ error: 'Percentage coupon value must be between 1 and 100.' }, 400);
+    }
+    if (discountType === 'fixed' && discountValue <= 0) {
+      return c.json({ error: 'Fixed discount coupon amount must be positive.' }, 400);
+    }
+    if (body.expiresAt && Number.isNaN(Date.parse(body.expiresAt))) {
+      return c.json({ error: 'Invalid coupon expiry timestamp.' }, 400);
+    }
+
     const id = `cpn-${randomHex(6)}`;
     try {
       await c.env.DB.prepare(
@@ -1089,8 +1259,8 @@ export function createAdminRoutes() {
         .bind(
           id,
           code,
-          body.discountType || 'percentage',
-          Math.max(0, Math.round(Number(body.discountValue ?? 0))),
+          discountType,
+          discountValue,
           Math.max(0, Math.round(Number(body.minSpendPaisa ?? 0))),
           body.maxUses !== null && body.maxUses !== undefined ? Math.max(1, Math.round(Number(body.maxUses))) : null,
           body.expiresAt || null,
@@ -1106,7 +1276,7 @@ export function createAdminRoutes() {
   });
 
   admin.patch('/coupons/:id', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin'] });
     if (auth instanceof Response) return auth;
     const body = (await c.req.json().catch(() => ({}))) as { isActive?: boolean };
     await c.env.DB.prepare(`UPDATE coupons SET is_active = ? WHERE id = ?`)
@@ -1116,7 +1286,7 @@ export function createAdminRoutes() {
   });
 
   admin.delete('/coupons/:id', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin'] });
     if (auth instanceof Response) return auth;
     await c.env.DB.prepare(`DELETE FROM coupons WHERE id = ?`).bind(c.req.param('id')).run();
     return c.json({ ok: true });
@@ -1124,7 +1294,7 @@ export function createAdminRoutes() {
 
   // --- Visual Builder, Site Draft/Publish/Rollback & Settings ---
   admin.get('/site/bundle', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin'] });
     if (auth instanceof Response) return auth;
 
     const draftRow = await c.env.DB.prepare(
@@ -1148,7 +1318,7 @@ export function createAdminRoutes() {
   });
 
   admin.put('/site/draft', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin'] });
     if (auth instanceof Response) return auth;
     const body = (await c.req.json().catch(() => null)) as { bundle?: SiteBundle; note?: string } | null;
     if (!body?.bundle) return c.json({ error: 'Site bundle payload is required.' }, 400);
@@ -1292,18 +1462,23 @@ export function createAdminRoutes() {
     return c.json({ restoredId: newPubId, versionNumber: nextVer });
   });
 
-  // --- Media Library (R2 + D1 Metadata + Usage Checks) ---
+  // --- Media Library (Cloudinary / Local Parity + D1 Metadata + Usage Checks) ---
   admin.get('/media', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
     if (auth instanceof Response) return auth;
     const { results } = await c.env.DB.prepare(
-      `SELECT * FROM media_assets WHERE r2_key NOT LIKE 'proofs/%' AND archived_at IS NULL ORDER BY created_at DESC`
+      `SELECT id, COALESCE(storage_key, r2_key) AS storage_key, storage_provider, cloudinary_public_id,
+              url, mime_type, size_bytes, width, height, sha256, alt_text, focal_point, object_fit,
+              mobile_r2_key, mobile_url, created_at, archived_at
+       FROM media_assets
+       WHERE COALESCE(storage_key, r2_key) NOT LIKE 'proofs/%' AND archived_at IS NULL
+       ORDER BY created_at DESC`
     ).all<Record<string, unknown>>();
     return c.json({ assets: results });
   });
 
   admin.post('/media/upload', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
     if (auth instanceof Response) return auth;
 
     const formData = await c.req.formData().catch(() => null);
@@ -1330,7 +1505,7 @@ export function createAdminRoutes() {
   });
 
   admin.get('/media/:id/usages', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
     if (auth instanceof Response) return auth;
     const usages = await findMediaUsages(c.env, c.req.param('id'));
     return c.json({ usages });
@@ -1352,22 +1527,17 @@ export function createAdminRoutes() {
       );
     }
 
-    const row = await c.env.DB.prepare(`SELECT r2_key FROM media_assets WHERE id = ?`)
-      .bind(id)
-      .first<{ r2_key: string }>();
-    if (!row) return c.json({ error: 'Media asset not found' }, 404);
-
-    if (!row.r2_key.startsWith('proofs/')) {
-      await c.env.MEDIA_BUCKET.delete(row.r2_key).catch(() => {});
+    try {
+      await deleteMediaAsset(c.env, id, auth.user.id, auth.user.email);
+      return c.json({ deleted: true });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'Media asset not found' }, 404);
     }
-    await c.env.DB.prepare(`DELETE FROM media_assets WHERE id = ?`).bind(id).run();
-    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'media_deleted', 'media_asset', id);
-    return c.json({ deleted: true });
   });
 
   // --- Feature Flags, Shipping Zones, Payment Methods & Security Logs ---
   admin.get('/settings', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin'] });
     if (auth instanceof Response) return auth;
     const { results: flags } = await c.env.DB.prepare(`SELECT * FROM feature_flags`).all();
     const { results: shippingZones } = await c.env.DB.prepare(`SELECT * FROM shipping_zones ORDER BY is_default ASC`).all();
@@ -1415,6 +1585,11 @@ export function createAdminRoutes() {
     }
 
     for (const z of body.zones) {
+      if (!z.name?.trim()) {
+        return c.json({ error: 'Each shipping zone must have a name.' }, 400);
+      }
+      const minDays = Math.max(1, Math.round(Number(z.estimatedDaysMin)));
+      const maxDays = Math.max(minDays, Math.round(Number(z.estimatedDaysMax)));
       await c.env.DB.prepare(
         `INSERT INTO shipping_zones (id, name, city_match, rate_paisa, estimated_days_min, estimated_days_max, estimate_disclaimer, is_default, is_active)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1433,8 +1608,8 @@ export function createAdminRoutes() {
           z.name.trim(),
           z.cityMatch?.trim() || null,
           Math.max(0, Math.round(Number(z.ratePaisa))),
-          Math.max(1, Math.round(Number(z.estimatedDaysMin))),
-          Math.max(1, Math.round(Number(z.estimatedDaysMax))),
+          minDays,
+          maxDays,
           z.estimateDisclaimer || 'Estimated delivery window (not guaranteed)',
           z.isDefault ? 1 : 0,
           z.isActive ? 1 : 0
@@ -1476,7 +1651,7 @@ export function createAdminRoutes() {
   });
 
   admin.get('/security/audit-logs', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin'] });
     if (auth instanceof Response) return auth;
     const { results } = await c.env.DB.prepare(`SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 120`).all();
     return c.json({ logs: results });
@@ -1512,29 +1687,37 @@ export function createAdminRoutes() {
     if (!body.email?.includes('@') || !body.password || body.password.length < 10) {
       return c.json({ error: 'Valid email and 10+ character password required.' }, 400);
     }
+    const assignedRole: AdminRole =
+      body.role && ['Admin', 'Product Manager', 'Order Manager'].includes(body.role)
+        ? body.role
+        : 'Order Manager';
     const { hash, salt } = await pbkdf2Hash(body.password);
     const id = `usr-${randomHex(6)}`;
     const now = nowUtcIso();
-    await c.env.DB.prepare(
-      `INSERT INTO admin_users (id, email, display_name, role, password_hash, password_salt, is_active, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
-    )
-      .bind(id, body.email.trim().toLowerCase(), body.displayName?.trim() || 'Staff', body.role || 'Order Manager', hash, salt, now, now)
-      .run();
-    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'staff_user_created', 'admin_user', id, { role: body.role });
+    try {
+      await c.env.DB.prepare(
+        `INSERT INTO admin_users (id, email, display_name, role, password_hash, password_salt, is_active, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
+      )
+        .bind(id, body.email.trim().toLowerCase(), body.displayName?.trim() || 'Staff', assignedRole, hash, salt, now, now)
+        .run();
+    } catch {
+      return c.json({ error: 'An account with this email already exists.' }, 409);
+    }
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'staff_user_created', 'admin_user', id, { role: assignedRole });
     return c.json({ id }, 201);
   });
 
   // --- Storage, Retention Engine & Backups/Restore ---
   admin.get('/storage', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin'] });
     if (auth instanceof Response) return auth;
     const report = await getStorageReport(c.env);
     return c.json({ storage: report });
   });
 
   admin.get('/retention/runs', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin'] });
     if (auth instanceof Response) return auth;
     const { results: runs } = await c.env.DB.prepare(
       `SELECT * FROM retention_runs ORDER BY started_at DESC LIMIT 30`
@@ -1550,7 +1733,7 @@ export function createAdminRoutes() {
   });
 
   admin.post('/retention/dry-run', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin'] });
     if (auth instanceof Response) return auth;
     const result = await runRetentionEngine(c.env, { dryRun: true, mode: 'dry_run' });
     return c.json({ result });
@@ -1568,7 +1751,7 @@ export function createAdminRoutes() {
   });
 
   admin.get('/backups', async (c) => {
-    const auth = await requireAdmin(c);
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin'] });
     if (auth instanceof Response) return auth;
     const { results: backups } = await c.env.DB.prepare(
       `SELECT * FROM backup_runs ORDER BY created_at DESC LIMIT 20`

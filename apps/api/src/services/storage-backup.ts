@@ -8,18 +8,28 @@ import {
 } from '@ethereal/shared';
 import type { Env } from '../types.js';
 import {
+  constantTimeEqual,
   decryptAesGcm,
   detectImageMimeFromMagicBytes,
   encryptAesGcm,
+  getRequiredBackupKey,
   randomHex,
   recordAuditLog,
   sha256Hex,
 } from './utils.js';
+import {
+  deleteImageFromCloudinary,
+  getCloudinaryConfig,
+  uploadImageToCloudinary,
+} from './cloudinary.js';
+import {
+  deletePrivateObjectAllVersions,
+  getB2Config,
+  getPrivateObject,
+  listPrivateObjects,
+  putPrivateObject,
+} from './b2-s3.js';
 import { replayPurgeManifest, runRetentionEngine } from './retention.js';
-
-function getBackupSecret(env: Env): string {
-  return env.BACKUP_ENCRYPTION_KEY || env.SESSION_SECRET || 'ethereal-dev-backup-key';
-}
 
 export async function getStorageReport(env: Env): Promise<StorageReport> {
   const trackedTables = [
@@ -49,7 +59,6 @@ export async function getStorageReport(env: Env): Promise<StorageReport> {
     totalEstimatedRows += cnt;
   }
 
-  // Estimate JSON payload footprint + row bytes (explicitly labeled as an internal estimate)
   const svBytesRow = await env.DB.prepare(
     `SELECT COALESCE(SUM(LENGTH(bundle_json)), 0) AS bytes FROM site_versions`
   ).first<{ bytes: number }>();
@@ -61,7 +70,7 @@ export async function getStorageReport(env: Env): Promise<StorageReport> {
     totalEstimatedRows * 640 +
     Number(svBytesRow?.bytes ?? 0) +
     Number(auditBytesRow?.bytes ?? 0) +
-    65_536; // baseline schema pages estimate
+    65_536;
   const d1EstimatedMb = Number((d1EstimatedBytes / (1024 * 1024)).toFixed(3));
   const isProd = env.APP_ENV === 'production';
   const d1TargetMb = isProd ? 200 : 50;
@@ -74,19 +83,50 @@ export async function getStorageReport(env: Env): Promise<StorageReport> {
   else if (d1EstimatedMb >= 150) d1WarningLevel = 'warning';
   else if (d1EstimatedMb >= 100) d1WarningLevel = 'monitor';
 
-  let r2Bytes = 0;
-  const mediaList = await env.MEDIA_BUCKET.list();
-  for (const obj of mediaList.objects) r2Bytes += obj.size || 0;
-  const backupList = await env.BACKUP_BUCKET.list();
-  for (const obj of backupList.objects) r2Bytes += obj.size || 0;
+  const mediaStats = await env.DB.prepare(
+    `SELECT COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS bytes
+     FROM media_assets
+     WHERE archived_at IS NULL AND COALESCE(storage_key, r2_key) NOT LIKE 'proofs/%'`
+  ).first<{ cnt: number; bytes: number }>();
+  const mediaAssetsCount = Number(mediaStats?.cnt ?? 0);
+  const mediaEstimatedBytes = Number(mediaStats?.bytes ?? 0);
+  const mediaEstimatedMb = Number((mediaEstimatedBytes / (1024 * 1024)).toFixed(3));
+  const cloudinaryConfigured = Boolean(getCloudinaryConfig(env));
 
-  const r2EstimatedGb = Number((r2Bytes / (1024 * 1024 * 1024)).toFixed(4));
-  let r2WarningLevel: StorageReport['r2WarningLevel'] = 'normal';
-  if (r2EstimatedGb >= 7) r2WarningLevel = 'critical';
-  else if (r2EstimatedGb >= 6) r2WarningLevel = 'strong_warning';
-  else if (r2EstimatedGb >= 5) r2WarningLevel = 'warning';
+  const b2Cfg = getB2Config(env);
+  const b2BucketName = b2Cfg?.bucketName || env.B2_BUCKET_NAME || 'ethereal-backups-dev';
+  let b2EstimatedBytes = 0;
+  let b2BackupsCount = 0;
+  let b2ProofsCount = 0;
+  let b2QueryFailed = false;
 
-  const safeModeActive = d1EstimatedMb >= 250 || r2EstimatedGb >= 6;
+  try {
+    const objects = await listPrivateObjects(env);
+    for (const obj of objects) {
+      b2EstimatedBytes += obj.sizeBytes || 0;
+      if (obj.key.startsWith('backups/') && obj.key.endsWith('.enc.json')) b2BackupsCount += 1;
+      else if (obj.key.startsWith('proofs/')) b2ProofsCount += 1;
+    }
+  } catch {
+    b2QueryFailed = true;
+    const bkpFallback = await env.DB.prepare(
+      `SELECT COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS bytes FROM backup_runs`
+    ).first<{ cnt: number; bytes: number }>();
+    const proofFallback = await env.DB.prepare(
+      `SELECT COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS bytes FROM media_assets WHERE COALESCE(storage_key, r2_key) LIKE 'proofs/%'`
+    ).first<{ cnt: number; bytes: number }>();
+    b2BackupsCount = Number(bkpFallback?.cnt ?? 0);
+    b2ProofsCount = Number(proofFallback?.cnt ?? 0);
+    b2EstimatedBytes = Number(bkpFallback?.bytes ?? 0) + Number(proofFallback?.bytes ?? 0);
+  }
+
+  const b2EstimatedMb = Number((b2EstimatedBytes / (1024 * 1024)).toFixed(3));
+  let b2WarningLevel: StorageReport['b2WarningLevel'] = 'normal';
+  if (b2EstimatedMb >= 7168) b2WarningLevel = 'critical';
+  else if (b2EstimatedMb >= 6144) b2WarningLevel = 'strong_warning';
+  else if (b2EstimatedMb >= 5120) b2WarningLevel = 'warning';
+
+  const safeModeActive = d1EstimatedMb >= 250 || b2EstimatedMb >= 6144;
   const checkedAt = nowUtcIso();
 
   const lastBackup = await env.DB.prepare(
@@ -102,10 +142,17 @@ export async function getStorageReport(env: Env): Promise<StorageReport> {
   ).first<{ cnt: number }>();
 
   await env.DB.prepare(
-    `INSERT INTO storage_snapshots (id, d1_estimated_bytes, r2_estimated_bytes, safe_mode_active, checked_at)
-     VALUES (?, ?, ?, ?, ?)`
+    `INSERT INTO storage_snapshots (id, d1_estimated_bytes, r2_estimated_bytes, media_estimated_bytes, b2_estimated_bytes, safe_mode_active, checked_at)
+     VALUES (?, ?, 0, ?, ?, ?, ?)`
   )
-    .bind(`ss-${randomHex(8)}`, d1EstimatedBytes, r2Bytes, safeModeActive ? 1 : 0, checkedAt)
+    .bind(
+      `ss-${randomHex(8)}`,
+      d1EstimatedBytes,
+      mediaEstimatedBytes,
+      b2EstimatedBytes,
+      safeModeActive ? 1 : 0,
+      checkedAt
+    )
     .run();
 
   return {
@@ -114,12 +161,28 @@ export async function getStorageReport(env: Env): Promise<StorageReport> {
     d1TargetMb,
     d1VerifiedLimitMb: null,
     d1LimitNote:
-      'Estimated from row counts and column sizes. Verify exact Cloudflare D1 & R2 usage in your Cloudflare Dashboard.',
+      'Estimated from row counts and column sizes. Verify exact Cloudflare D1 usage in your Cloudflare Dashboard.',
     d1WarningLevel,
-    r2EstimatedBytes: r2Bytes,
-    r2EstimatedGb,
-    r2VerifiedLimitGb: null,
-    r2WarningLevel,
+    mediaProvider: cloudinaryConfigured ? 'cloudinary' : 'local_parity',
+    mediaAssetsCount,
+    mediaEstimatedBytes,
+    mediaEstimatedMb,
+    mediaLimitNote: cloudinaryConfigured
+      ? `Tracked from uploaded website media assets (Cloud Name: ${env.CLOUDINARY_CLOUD_NAME || 'configured'}). Verify Cloudinary plan credits/bandwidth in your Cloudinary Console.`
+      : 'Running in local parity mode until CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET are configured.',
+    b2BucketName,
+    b2Configured: Boolean(b2Cfg),
+    b2EstimatedBytes,
+    b2EstimatedMb,
+    b2VerifiedLimitMb: null,
+    b2WarningLevel,
+    b2LimitNote: b2QueryFailed
+      ? `D1 fallback estimate for private bucket "${b2BucketName}" (live B2 S3 list unavailable). Verify usage in Backblaze B2 Console.`
+      : b2Cfg
+        ? `Live S3 object total from private Backblaze B2 bucket "${b2BucketName}" (backups & private payment proofs). Verify B2 account quota in Backblaze Console.`
+        : `Local dev parity store for "${b2BucketName}" (configure B2_KEY_ID and B2_APPLICATION_KEY in Worker secrets for cloud storage).`,
+    b2BackupsCount,
+    b2ProofsCount,
     safeModeActive,
     lastCheckedAt: checkedAt,
     tableCounts,
@@ -215,6 +278,13 @@ export async function uploadOrReplaceMedia(
     throw new Error('Only PNG, JPEG, WebP, or safe SVG image files are supported.');
   }
 
+  const cloudCfg = getCloudinaryConfig(env);
+  if (!cloudCfg && (env.APP_ENV === 'production' || !env.LOCAL_MEDIA_STORE)) {
+    throw new Error(
+      'Cloudinary credentials (CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET) are required for media uploads.'
+    );
+  }
+
   const hash = await sha256Hex(bytes);
   const ext =
     detectedMime === 'image/png'
@@ -227,19 +297,52 @@ export async function uploadOrReplaceMedia(
   const now = nowUtcIso();
 
   if (params.replaceMediaId) {
-    const existing = await env.DB.prepare('SELECT id, r2_key FROM media_assets WHERE id = ?')
+    const existing = await env.DB.prepare(
+      `SELECT id, COALESCE(storage_key, r2_key) AS storage_key, storage_provider, cloudinary_public_id
+       FROM media_assets WHERE id = ?`
+    )
       .bind(params.replaceMediaId)
-      .first<{ id: string; r2_key: string }>();
+      .first<{
+        id: string;
+        storage_key: string;
+        storage_provider: string | null;
+        cloudinary_public_id: string | null;
+      }>();
     if (!existing) throw new Error('Target media asset not found.');
+    if (existing.storage_key.startsWith('proofs/')) {
+      throw new Error('Private customer payment proofs cannot be replaced via public media upload.');
+    }
 
-    const newKey = `uploads/${params.replaceMediaId}-${randomHex(4)}.${ext}`;
-    const newUrl = `/api/media/object/${encodeURIComponent(newKey)}`;
+    let newKey = `uploads/${params.replaceMediaId}-${randomHex(4)}.${ext}`;
+    let newUrl = `/api/media/object/${encodeURIComponent(newKey)}`;
+    let storageProvider: 'cloudinary' | 'local' = 'local';
+    let cloudinaryPublicId: string | null = null;
+    let width = 0;
+    let height = 0;
+    let storedBytes = bytes.byteLength;
 
-    // Upload new object to R2 FIRST; only swap DB and remove old object once succeeded
-    await env.MEDIA_BUCKET.put(newKey, bytes, { httpMetadata: { contentType: detectedMime } });
+    if (cloudCfg) {
+      const uploaded = await uploadImageToCloudinary(cloudCfg, {
+        bytes,
+        mimeType: detectedMime,
+        publicId: `${params.replaceMediaId}-${randomHex(4)}`,
+        folder: 'ethereal/media',
+      });
+      newKey = uploaded.publicId;
+      newUrl = uploaded.secureUrl;
+      storageProvider = 'cloudinary';
+      cloudinaryPublicId = uploaded.publicId;
+      width = uploaded.width;
+      height = uploaded.height;
+      storedBytes = uploaded.bytes;
+    } else {
+      await env.LOCAL_MEDIA_STORE!.put(newKey, bytes, detectedMime);
+    }
+
     await env.DB.prepare(
       `UPDATE media_assets
-       SET r2_key = ?, url = ?, mime_type = ?, size_bytes = ?, sha256 = ?,
+       SET r2_key = ?, storage_key = ?, storage_provider = ?, cloudinary_public_id = ?,
+           url = ?, mime_type = ?, size_bytes = ?, width = ?, height = ?, sha256 = ?,
            alt_text = COALESCE(NULLIF(?, ''), alt_text),
            focal_point = COALESCE(NULLIF(?, ''), focal_point),
            object_fit = COALESCE(NULLIF(?, ''), object_fit)
@@ -247,9 +350,14 @@ export async function uploadOrReplaceMedia(
     )
       .bind(
         newKey,
+        newKey,
+        storageProvider,
+        cloudinaryPublicId,
         newUrl,
         detectedMime,
-        bytes.byteLength,
+        storedBytes,
+        width,
+        height,
         hash,
         params.altText?.trim() || '',
         params.focalPoint?.trim() || '',
@@ -258,13 +366,19 @@ export async function uploadOrReplaceMedia(
       )
       .run();
 
-    if (existing.r2_key !== newKey && !existing.r2_key.startsWith('proofs/')) {
-      await env.MEDIA_BUCKET.delete(existing.r2_key).catch(() => {});
+    // Clean up replaced asset AFTER DB swap succeeds
+    if (existing.storage_provider === 'cloudinary' && existing.cloudinary_public_id && cloudCfg) {
+      if (existing.cloudinary_public_id !== cloudinaryPublicId) {
+        await deleteImageFromCloudinary(cloudCfg, existing.cloudinary_public_id).catch(() => {});
+      }
+    } else if (existing.storage_key !== newKey && env.LOCAL_MEDIA_STORE) {
+      await env.LOCAL_MEDIA_STORE.delete(existing.storage_key).catch(() => {});
     }
 
     await recordAuditLog(env, params.actorUserId, params.actorEmail, 'media_replaced', 'media_asset', params.replaceMediaId, {
+      storageProvider,
       newKey,
-      sizeBytes: bytes.byteLength,
+      sizeBytes: storedBytes,
     });
 
     return {
@@ -272,42 +386,84 @@ export async function uploadOrReplaceMedia(
       key: newKey,
       url: newUrl,
       mimeType: detectedMime,
-      sizeBytes: bytes.byteLength,
+      sizeBytes: storedBytes,
+      storageProvider,
+      cloudinaryPublicId,
     };
   }
 
-  // Deduplicate identical uploads by SHA-256 hash when not replacing
+  // Deduplicate identical public uploads by SHA-256 hash when not replacing
   const dup = await env.DB.prepare(
-    `SELECT id, r2_key, url, mime_type, size_bytes FROM media_assets WHERE sha256 = ? AND archived_at IS NULL AND r2_key NOT LIKE 'proofs/%'`
+    `SELECT id, COALESCE(storage_key, r2_key) AS storage_key, storage_provider, cloudinary_public_id, url, mime_type, size_bytes
+     FROM media_assets
+     WHERE sha256 = ? AND archived_at IS NULL AND COALESCE(storage_key, r2_key) NOT LIKE 'proofs/%'`
   )
     .bind(hash)
     .first<Record<string, unknown>>();
   if (dup) {
     return {
       id: String(dup.id),
-      key: String(dup.r2_key),
+      key: String(dup.storage_key),
       url: String(dup.url),
       mimeType: String(dup.mime_type),
       sizeBytes: Number(dup.size_bytes),
+      storageProvider: String(dup.storage_provider || 'local'),
+      cloudinaryPublicId: dup.cloudinary_public_id ? String(dup.cloudinary_public_id) : null,
       deduplicated: true,
     };
   }
 
-  const id = `media-${randomHex(8)}`;
-  const key = `uploads/${id}.${ext}`;
-  const url = `/api/media/object/${encodeURIComponent(key)}`;
+  const storageReport = await getStorageReport(env);
+  if (storageReport.d1WarningLevel === 'emergency' || storageReport.b2WarningLevel === 'critical') {
+    throw new Error(
+      'Safe Operating Mode blocked new media uploads because storage reached critical capacity. Replace an existing asset or prune unused media first.'
+    );
+  }
 
-  await env.MEDIA_BUCKET.put(key, bytes, { httpMetadata: { contentType: detectedMime } });
+  const id = `media-${randomHex(8)}`;
+  let key = `uploads/${id}.${ext}`;
+  let url = `/api/media/object/${encodeURIComponent(key)}`;
+  let storageProvider: 'cloudinary' | 'local' = 'local';
+  let cloudinaryPublicId: string | null = null;
+  let width = 0;
+  let height = 0;
+  let storedBytes = bytes.byteLength;
+
+  if (cloudCfg) {
+    const uploaded = await uploadImageToCloudinary(cloudCfg, {
+      bytes,
+      mimeType: detectedMime,
+      publicId: id,
+      folder: 'ethereal/media',
+    });
+    key = uploaded.publicId;
+    url = uploaded.secureUrl;
+    storageProvider = 'cloudinary';
+    cloudinaryPublicId = uploaded.publicId;
+    width = uploaded.width;
+    height = uploaded.height;
+    storedBytes = uploaded.bytes;
+  } else {
+    await env.LOCAL_MEDIA_STORE!.put(key, bytes, detectedMime);
+  }
+
   await env.DB.prepare(
-    `INSERT INTO media_assets (id, r2_key, url, mime_type, size_bytes, width, height, sha256, alt_text, focal_point, object_fit, created_at)
-     VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)`
+    `INSERT INTO media_assets (
+       id, r2_key, storage_key, storage_provider, cloudinary_public_id,
+       url, mime_type, size_bytes, width, height, sha256, alt_text, focal_point, object_fit, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(
       id,
       key,
+      key,
+      storageProvider,
+      cloudinaryPublicId,
       url,
       detectedMime,
-      bytes.byteLength,
+      storedBytes,
+      width,
+      height,
       hash,
       params.altText?.trim() || '',
       params.focalPoint?.trim() || 'center center',
@@ -317,11 +473,56 @@ export async function uploadOrReplaceMedia(
     .run();
 
   await recordAuditLog(env, params.actorUserId, params.actorEmail, 'media_uploaded', 'media_asset', id, {
+    storageProvider,
     key,
-    sizeBytes: bytes.byteLength,
+    sizeBytes: storedBytes,
   });
 
-  return { id, key, url, mimeType: detectedMime, sizeBytes: bytes.byteLength };
+  return {
+    id,
+    key,
+    url,
+    mimeType: detectedMime,
+    sizeBytes: storedBytes,
+    storageProvider,
+    cloudinaryPublicId,
+  };
+}
+
+export async function deleteMediaAsset(
+  env: Env,
+  id: string,
+  actorUserId: string,
+  actorEmail: string
+): Promise<void> {
+  const row = await env.DB.prepare(
+    `SELECT COALESCE(storage_key, r2_key) AS storage_key, storage_provider, cloudinary_public_id
+     FROM media_assets WHERE id = ?`
+  )
+    .bind(id)
+    .first<{
+      storage_key: string;
+      storage_provider: string | null;
+      cloudinary_public_id: string | null;
+    }>();
+  if (!row) throw new Error('Media asset not found');
+
+  if (row.storage_key.startsWith('proofs/')) {
+    throw new Error('Private payment proofs cannot be manually deleted from public media library.');
+  }
+
+  const cloudCfg = getCloudinaryConfig(env);
+  if (row.storage_provider === 'cloudinary' && row.cloudinary_public_id && cloudCfg) {
+    await deleteImageFromCloudinary(cloudCfg, row.cloudinary_public_id).catch(() => {});
+  } else if (env.LOCAL_MEDIA_STORE) {
+    await env.LOCAL_MEDIA_STORE.delete(row.storage_key).catch(() => {});
+  }
+
+  await env.DB.prepare(`DELETE FROM media_assets WHERE id = ?`).bind(id).run();
+  await recordAuditLog(env, actorUserId, actorEmail, 'media_deleted', 'media_asset', id, {
+    storageProvider: row.storage_provider || 'local',
+    storageKey: row.storage_key,
+  });
 }
 
 const BACKUP_TABLES = [
@@ -355,60 +556,115 @@ export async function createEncryptedBackup(
   const retentionDays = Math.min(7, Math.max(1, Number(env.BACKUP_RETENTION_DAYS || DEFAULT_BACKUP_RETENTION_DAYS)));
   const expiresAt = addDaysUtcIso(now, retentionDays);
   const backupId = `bkp-${randomHex(8)}`;
-  const r2Key = `backups/${backupId}.enc.json`;
+  const backupKey = `backups/${backupId}.enc.json`;
+  const manifestKey = `backups/${backupId}.manifest.json`;
 
   const snapshot: Record<string, unknown[]> = {};
+  const tableRowCounts: Record<string, number> = {};
   for (const tbl of BACKUP_TABLES) {
     const { results } = await env.DB.prepare(`SELECT * FROM ${tbl}`).all<Record<string, unknown>>();
     snapshot[tbl] = results;
+    tableRowCounts[tbl] = results.length;
   }
 
   const payload = JSON.stringify({
-    version: 1,
+    version: 2,
     createdAt: now,
     expiresAt,
     containsPii: (snapshot.orders?.length ?? 0) > 0 || (snapshot.customers?.length ?? 0) > 0,
     tables: snapshot,
   });
 
-  const encryptedText = await encryptAesGcm(payload, getBackupSecret(env));
+  const backupKeySecret = getRequiredBackupKey(env);
+  const encryptedText = await encryptAesGcm(payload, backupKeySecret);
+  const checksumSha256 = await sha256Hex(encryptedText);
   const sizeBytes = new TextEncoder().encode(encryptedText).byteLength;
+  const containsPii = (snapshot.orders?.length ?? 0) > 0 || (snapshot.customers?.length ?? 0) > 0;
 
-  await env.BACKUP_BUCKET.put(r2Key, encryptedText, {
-    httpMetadata: { contentType: 'application/json' },
+  const manifest = JSON.stringify(
+    {
+      backupId,
+      backupType: options.backupType,
+      storageProvider: getB2Config(env) ? 'b2' : 'local_parity',
+      bucketName: getB2Config(env)?.bucketName || env.B2_BUCKET_NAME || 'ethereal-backups-dev',
+      backupKey,
+      createdAt: now,
+      expiresAt,
+      encrypted: true,
+      algorithm: 'AES-256-GCM',
+      keyDerivation: 'SHA-256(BACKUP_ENCRYPTION_KEY)',
+      ivBytes: 12,
+      checksumSha256,
+      sizeBytes,
+      containsPii,
+      tableRowCounts,
+    },
+    null,
+    2
+  );
+
+  // Upload encrypted payload AND non-PII manifest to private Backblaze B2 storage BEFORE recording D1 metadata
+  await putPrivateObject(env, {
+    key: backupKey,
+    body: encryptedText,
+    contentType: 'application/json',
+    metadata: {
+      checksum_sha256: checksumSha256,
+      backup_type: options.backupType,
+    },
   });
 
+  await putPrivateObject(env, {
+    key: manifestKey,
+    body: manifest,
+    contentType: 'application/json',
+  });
+
+  const storageProvider = getB2Config(env) ? 'b2' : 'local_parity';
   await env.DB.prepare(
-    `INSERT INTO backup_runs (id, backup_type, r2_key, size_bytes, encrypted, contains_pii, expires_at, status, created_by, created_at)
-     VALUES (?, ?, ?, ?, 1, ?, ?, 'completed', ?, ?)`
+    `INSERT INTO backup_runs (
+       id, backup_type, r2_key, storage_provider, storage_key, manifest_key, checksum_sha256,
+       size_bytes, encrypted, contains_pii, expires_at, status, created_by, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'completed', ?, ?)`
   )
     .bind(
       backupId,
       options.backupType,
-      r2Key,
+      backupKey,
+      storageProvider,
+      backupKey,
+      manifestKey,
+      checksumSha256,
       sizeBytes,
-      (snapshot.orders?.length ?? 0) > 0 ? 1 : 0,
+      containsPii ? 1 : 0,
       expiresAt,
       options.createdBy,
       now
     )
     .run();
 
-  // Rolling 7-day backup cleanup: expire & remove backups past expires_at
+  // Rolling 7-day backup cleanup: expire & permanently purge all B2 versions past expires_at
   const { results: expiredRows } = await env.DB.prepare(
-    `SELECT id, r2_key FROM backup_runs WHERE expires_at <= ?`
+    `SELECT id, COALESCE(storage_key, r2_key) AS storage_key, manifest_key
+     FROM backup_runs WHERE expires_at <= ?`
   )
     .bind(now)
-    .all<{ id: string; r2_key: string }>();
+    .all<{ id: string; storage_key: string; manifest_key: string | null }>();
 
   for (const exp of expiredRows) {
-    await env.BACKUP_BUCKET.delete(exp.r2_key).catch(() => {});
+    await deletePrivateObjectAllVersions(env, exp.storage_key).catch(() => {});
+    if (exp.manifest_key) {
+      await deletePrivateObjectAllVersions(env, exp.manifest_key).catch(() => {});
+    }
     await env.DB.prepare(`DELETE FROM backup_runs WHERE id = ?`).bind(exp.id).run();
   }
 
   return {
     id: backupId,
-    r2Key,
+    storageKey: backupKey,
+    manifestKey,
+    checksumSha256,
+    storageProvider,
     sizeBytes,
     expiresAt,
     createdAt: now,
@@ -416,7 +672,6 @@ export async function createEncryptedBackup(
 }
 
 export async function buildSanitizedOwnerExport(env: Env) {
-  // Always ensure retention cleanup is honored conceptually: exclude any orders past 30d without open holds
   const now = nowUtcIso();
   const exportTables: Record<string, unknown[]> = {};
   const businessTables = [
@@ -436,11 +691,14 @@ export async function buildSanitizedOwnerExport(env: Env) {
     'media_assets',
   ];
   for (const tbl of businessTables) {
-    const { results } = await env.DB.prepare(`SELECT * FROM ${tbl}`).all<Record<string, unknown>>();
+    const sql =
+      tbl === 'media_assets'
+        ? `SELECT * FROM media_assets WHERE COALESCE(storage_key, r2_key) NOT LIKE 'proofs/%'`
+        : `SELECT * FROM ${tbl}`;
+    const { results } = await env.DB.prepare(sql).all<Record<string, unknown>>();
     exportTables[tbl] = results;
   }
 
-  // Only include active orders still within retention or under an unresolved hold
   const { results: activeOrders } = await env.DB.prepare(
     `SELECT o.* FROM orders o
      WHERE o.retention_eligible_at > ?
@@ -465,19 +723,46 @@ export async function restoreFromBackup(
   actorUserId: string,
   actorEmail: string
 ) {
-  const bkpRow = await env.DB.prepare(`SELECT * FROM backup_runs WHERE id = ?`)
+  const bkpRow = await env.DB.prepare(
+    `SELECT id, COALESCE(storage_key, r2_key) AS storage_key, manifest_key, checksum_sha256, expires_at
+     FROM backup_runs WHERE id = ?`
+  )
     .bind(backupId)
-    .first<{ id: string; r2_key: string; expires_at: string }>();
+    .first<{
+      id: string;
+      storage_key: string;
+      manifest_key: string | null;
+      checksum_sha256: string | null;
+      expires_at: string;
+    }>();
   if (!bkpRow) throw new Error('Backup snapshot not found.');
 
-  const obj = await env.BACKUP_BUCKET.get(bkpRow.r2_key);
-  if (!obj) throw new Error('Backup file missing in R2 backup bucket.');
+  const obj = await getPrivateObject(env, bkpRow.storage_key);
+  if (!obj) throw new Error('Backup file missing in private Backblaze B2 storage.');
 
-  const encryptedText = await obj.text();
-  const plainJson = await decryptAesGcm(encryptedText, getBackupSecret(env));
+  const encryptedText = new TextDecoder().decode(obj.body);
+  const actualChecksum = await sha256Hex(encryptedText);
+
+  if (bkpRow.checksum_sha256 && !constantTimeEqual(actualChecksum, bkpRow.checksum_sha256)) {
+    throw new Error('Backup integrity check failed: SHA-256 checksum mismatch.');
+  }
+
+  if (bkpRow.manifest_key) {
+    const manifestObj = await getPrivateObject(env, bkpRow.manifest_key).catch(() => null);
+    if (manifestObj) {
+      const manifestParsed = JSON.parse(new TextDecoder().decode(manifestObj.body)) as {
+        checksumSha256?: string;
+      };
+      if (manifestParsed.checksumSha256 && !constantTimeEqual(actualChecksum, manifestParsed.checksumSha256)) {
+        throw new Error('Backup integrity check failed: manifest SHA-256 mismatch.');
+      }
+    }
+  }
+
+  const plainJson = await decryptAesGcm(encryptedText, getRequiredBackupKey(env));
   const parsed = JSON.parse(plainJson) as { tables: Record<string, Array<Record<string, unknown>>> };
 
-  // Safety requirement: always take a pre-restore backup before overwriting D1
+  // Mandatory safety step: always take a pre-restore backup before overwriting D1
   const preRestore = await createEncryptedBackup(env, {
     backupType: 'pre_restore',
     createdBy: actorEmail,
@@ -488,12 +773,10 @@ export async function restoreFromBackup(
     Record<string, unknown>
   >();
 
-  // Clear restored tables in reverse dependency order
   const clearOrder = [...BACKUP_TABLES].reverse();
   const clearStmts = clearOrder.map((tbl) => env.DB.prepare(`DELETE FROM ${tbl}`));
   await env.DB.batch(clearStmts);
 
-  // Restore rows per table
   for (const tbl of BACKUP_TABLES) {
     const rows = parsed.tables[tbl] ?? [];
     for (const row of rows) {
@@ -511,11 +794,12 @@ export async function restoreFromBackup(
 
   // Re-insert any newer purge_manifest tombstones accumulated after the backup timestamp
   for (const pm of currentPurgeManifest) {
+    const sk = pm.storage_key ?? pm.r2_key ?? null;
     await env.DB.prepare(
-      `INSERT OR IGNORE INTO purge_manifest (id, entity_type, entity_id, r2_key, deleted_at, reason)
-       VALUES (?, ?, ?, ?, ?, ?)`
+      `INSERT OR IGNORE INTO purge_manifest (id, entity_type, entity_id, r2_key, storage_key, deleted_at, reason)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
     )
-      .bind(pm.id, pm.entity_type, pm.entity_id, pm.r2_key, pm.deleted_at, pm.reason)
+      .bind(pm.id, pm.entity_type, pm.entity_id, sk, sk, pm.deleted_at, pm.reason)
       .run();
   }
 
@@ -525,6 +809,7 @@ export async function restoreFromBackup(
 
   await recordAuditLog(env, actorUserId, actorEmail, 'backup_restored', 'backup_run', backupId, {
     preRestoreBackupId: preRestore.id,
+    verifiedChecksumSha256: actualChecksum,
     replayedTombstones: replayResult.replayedCount,
     retentionPurgedOrders: retentionResult.deletedOrdersCount,
   });
@@ -532,6 +817,7 @@ export async function restoreFromBackup(
   return {
     restoredBackupId: backupId,
     preRestoreBackupId: preRestore.id,
+    verifiedChecksumSha256: actualChecksum,
     replayedTombstones: replayResult.replayedCount,
     retentionPurgedOrders: retentionResult.deletedOrdersCount,
   };

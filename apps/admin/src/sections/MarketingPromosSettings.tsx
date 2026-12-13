@@ -683,7 +683,9 @@ export function MarketingPromosSettings({
                   <code className="block p-2 bg-[#050505] border border-[#27272A] text-xs text-white select-all break-all">
                     {totpSetup.secret}
                   </code>
-                  <p className="text-[11px] text-[#71717A] break-all">URI: {totpSetup.otpauthUri}</p>
+                  <p className="text-[11px] text-[#71717A] break-all">
+                    URI: {(totpSetup as { otpauthUri?: string; otpauthUrl?: string }).otpauthUrl || totpSetup.otpauthUri}
+                  </p>
                   <input
                     type="text"
                     required

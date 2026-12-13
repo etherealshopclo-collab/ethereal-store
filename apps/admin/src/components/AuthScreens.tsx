@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { KeyRound, Lock, ShieldCheck } from 'lucide-react';
-import { adminFetch, setMemorySessionToken, type AdminUser } from '../api';
+import { adminFetch, API_BASE, setMemorySessionToken, type AdminUser } from '../api';
 
 interface AuthStatus {
   needsOwnerSetup: boolean;
@@ -11,9 +11,11 @@ interface AuthStatus {
 
 export function AdminAuthScreen({
   status,
+  initialError = null,
   onAuthenticated,
 }: {
   status: AuthStatus;
+  initialError?: string | null;
   onAuthenticated: (user: AdminUser) => void;
 }) {
   const [email, setEmail] = useState('');
@@ -25,7 +27,7 @@ export function AdminAuthScreen({
   const [needs2fa, setNeeds2fa] = useState(false);
   const [useRecovery, setUseRecovery] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialError);
 
   const handleBootstrap = async (e: FormEvent) => {
     e.preventDefault();
@@ -222,7 +224,7 @@ export function AdminAuthScreen({
 
             {status.googleLoginAvailable && (
               <a
-                href="/api/admin/auth/google/start"
+                href={`${API_BASE}/admin/auth/google/start`}
                 className="w-full h-10 border border-[#3F3F46] flex items-center justify-center gap-2 text-xs text-[#E4E4E7] hover:border-white hover:text-white transition-colors"
               >
                 <KeyRound className="w-3.5 h-3.5" />

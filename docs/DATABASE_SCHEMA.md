@@ -20,5 +20,5 @@ All currency values are stored as integer **paisa** (`100 paisa = Rs. 1`), and a
 ### 3. Non-Identifying Aggregates, Purge Manifest & Recovery
 - `daily_aggregates` (keyed by `date_karachi` `YYYY-MM-DD`, zero PII)
 - `product_aggregates` (units, gross revenue, estimated cost, zero PII)
-- `purge_manifest` (technical entity IDs + R2 keys + deletion timestamp so restoring a backup replays deletions before going live)
+- `purge_manifest` (technical entity IDs + Backblaze B2 `storage_key`s + deletion timestamp so restoring a backup replays deletions before going live)
 - `retention_runs`, `backup_runs`, `storage_snapshots`

@@ -31,11 +31,16 @@ const SESSION_COOKIE_NAME = 'eth_admin_session';
 const SESSION_TTL_HOURS = 12;
 const REAUTH_FRESH_MINUTES = 15;
 
-function getSecretKey(env: Env): string {
-  return env.SESSION_SECRET || env.BACKUP_ENCRYPTION_KEY || 'ethereal-dev-ephemeral-secret';
+export function getSecretKey(env: Env): string {
+  const secret = (env.SESSION_SECRET || '').trim();
+  if (secret) return secret;
+  if (env.APP_ENV === 'production') {
+    throw new Error('SESSION_SECRET is missing in production Worker secrets.');
+  }
+  return env.BACKUP_ENCRYPTION_KEY || 'ethereal-dev-ephemeral-secret';
 }
 
-function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+export function parseCookies(cookieHeader: string | undefined): Record<string, string> {
   const map: Record<string, string> = {};
   if (!cookieHeader) return map;
   for (const part of cookieHeader.split(';')) {
@@ -59,21 +64,34 @@ function extractSessionToken(c: Context<{ Bindings: Env }>): string | null {
   return cookies[SESSION_COOKIE_NAME] || null;
 }
 
-export function buildSessionCookie(token: string, requestUrl: string, maxAgeSeconds: number): string {
+export function buildCookieString(
+  name: string,
+  value: string,
+  requestUrl: string,
+  maxAgeSeconds: number,
+  sameSiteOverride?: 'Lax' | 'None'
+): string {
   const isHttps = requestUrl.startsWith('https://');
   const attrs = [
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    `${name}=${encodeURIComponent(value)}`,
     'Path=/',
     `Max-Age=${maxAgeSeconds}`,
     'HttpOnly',
   ];
-  if (isHttps) {
-    attrs.push('Secure', 'SameSite=None', 'Partitioned');
+  if (isHttps && sameSiteOverride !== 'Lax') {
+    attrs.push('Secure', 'SameSite=None');
   } else {
+    if (isHttps) attrs.push('Secure');
     attrs.push('SameSite=Lax');
   }
   return attrs.join('; ');
 }
+
+export function buildSessionCookie(token: string, requestUrl: string, maxAgeSeconds: number): string {
+  return buildCookieString(SESSION_COOKIE_NAME, token, requestUrl, maxAgeSeconds);
+}
+
+export { SESSION_TTL_HOURS };
 
 export async function createAdminSession(
   env: Env,
@@ -156,7 +174,7 @@ export async function getAuthenticatedAdmin(
 
 export async function requireAdmin(
   c: Context<{ Bindings: Env }>,
-  options: { ownerOnly?: boolean; requireReauth?: boolean } = {}
+  options: { ownerOnly?: boolean; allowedRoles?: AdminRole[]; requireReauth?: boolean } = {}
 ): Promise<{ user: AdminUserView; sessionId: string } | Response> {
   const auth = await getAuthenticatedAdmin(c);
   if (!auth) {
@@ -164,6 +182,13 @@ export async function requireAdmin(
   }
   if (options.ownerOnly && auth.user.role !== 'Owner') {
     return c.json({ error: 'Owner authorization required' }, 403);
+  }
+  if (
+    options.allowedRoles &&
+    auth.user.role !== 'Owner' &&
+    !options.allowedRoles.includes(auth.user.role)
+  ) {
+    return c.json({ error: 'Insufficient role permissions for this section.' }, 403);
   }
   if (options.requireReauth) {
     const verifiedMs = auth.user.reauthVerifiedAt ? Date.parse(auth.user.reauthVerifiedAt) : 0;
@@ -189,7 +214,9 @@ export async function getAuthStatusHandler(c: Context<{ Bindings: Env }>) {
   ).first<{ enabled: number }>();
 
   const hasOwner = Number(ownerCount?.cnt ?? 0) > 0;
-  const googleConfigured = Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET);
+  const googleConfigured = Boolean(
+    c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET && c.env.GOOGLE_REDIRECT_URI
+  );
   const auth = await getAuthenticatedAdmin(c);
 
   return c.json({
@@ -197,6 +224,8 @@ export async function getAuthStatusHandler(c: Context<{ Bindings: Env }>) {
     requiresBootstrapSecret: Boolean(!hasOwner && c.env.OWNER_BOOTSTRAP_SECRET),
     googleLoginAvailable: googleConfigured && Number(googleFlag?.enabled ?? 0) === 1,
     twoFactorRecommended: Number(twoFaFlag?.enabled ?? 0) === 1,
+    authenticated: Boolean(auth?.user),
+    user: auth?.user ?? null,
     currentUser: auth?.user ?? null,
   });
 }
@@ -419,7 +448,7 @@ export async function setup2faHandler(c: Context<{ Bindings: Env }>) {
   const issuer = 'ETHEREAL Admin';
   const otpauthUrl = `otpauth://totp/${encodeURIComponent(issuer)}:${encodeURIComponent(auth.user.email)}?secret=${secret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
 
-  return c.json({ secret, otpauthUrl });
+  return c.json({ secret, otpauthUrl, otpauthUri: otpauthUrl });
 }
 
 export async function enable2faHandler(c: Context<{ Bindings: Env }>) {

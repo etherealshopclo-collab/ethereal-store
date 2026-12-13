@@ -128,6 +128,18 @@ export function App() {
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  const [authError, setAuthError] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const err = params.get('auth_error');
+    if (err) {
+      params.delete('auth_error');
+      const next = params.toString();
+      window.history.replaceState({}, '', `${window.location.pathname}${next ? `?${next}` : ''}`);
+    }
+    return err;
+  });
+
   // Re-auth modal state
   const [reauthOpen, setReauthOpen] = useState(false);
   const [pendingRetry, setPendingRetry] = useState<(() => Promise<void>) | null>(null);
@@ -135,17 +147,22 @@ export function App() {
   const loadSession = useCallback(async () => {
     setChecking(true);
     try {
-      const status = await adminFetch<NonNullable<typeof authStatus> & { authenticated?: boolean; user?: AdminUser | null }>(
-        '/admin/auth/status'
-      );
+      const status = await adminFetch<
+        NonNullable<typeof authStatus> & {
+          authenticated?: boolean;
+          user?: AdminUser | null;
+          currentUser?: AdminUser | null;
+        }
+      >('/admin/auth/status');
       setAuthStatus({
         needsOwnerSetup: status.needsOwnerSetup,
         requiresBootstrapSecret: status.requiresBootstrapSecret,
         googleLoginAvailable: status.googleLoginAvailable,
         twoFactorRecommended: status.twoFactorRecommended,
       });
-      if (status.authenticated && status.user) {
-        setUser(status.user);
+      const resolvedUser = status.currentUser ?? status.user ?? null;
+      if ((status.authenticated ?? Boolean(resolvedUser)) && resolvedUser) {
+        setUser(resolvedUser);
       } else {
         setUser(null);
       }
@@ -189,13 +206,26 @@ export function App() {
       <AdminErrorBoundary>
         <AdminAuthScreen
           status={authStatus}
+          initialError={authError}
           onAuthenticated={(u) => {
+            setAuthError(null);
             setUser(u);
           }}
         />
       </AdminErrorBoundary>
     );
   }
+
+  const visibleNavItems = NAV_ITEMS.filter((item) => {
+    if (user.role === 'Owner' || user.role === 'Admin') return true;
+    if (user.role === 'Product Manager') {
+      return ['dashboard', 'analytics', 'products', 'categories', 'inventory'].includes(item.id);
+    }
+    if (user.role === 'Order Manager') {
+      return ['dashboard', 'analytics', 'orders', 'customers'].includes(item.id);
+    }
+    return item.id === 'dashboard';
+  });
 
   const sidebarContent = (
     <div className="flex flex-col h-full bg-[#09090B] border-r border-[#27272A]">
@@ -216,7 +246,7 @@ export function App() {
       </div>
 
       <nav className="flex-1 overflow-y-auto p-3 space-y-1">
-        {NAV_ITEMS.map((item) => {
+        {visibleNavItems.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
           return (

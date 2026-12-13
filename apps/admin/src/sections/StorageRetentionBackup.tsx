@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Database, Download, HardDrive, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, Cloud, Database, Download, HardDrive, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-react';
 import { formatKarachiDateTime, type StorageReport } from '@ethereal/shared';
 import { adminFetch, API_BASE, getMemorySessionToken } from '../api';
 import { MediaPickerModal } from '../components/MediaPickerModal';
@@ -15,15 +15,16 @@ export function StorageRetentionBackup({
   const [runs, setRuns] = useState<
     Array<{
       id: string;
-      run_mode: string;
+      mode: string;
       status: string;
       deleted_orders_count: number;
       deleted_customers_count: number;
-      deleted_proofs_count: number;
+      deleted_storage_count?: number;
+      deleted_r2_count?: number;
       skipped_holds_count: number;
       flagged_ambiguous_count: number;
       started_at: string;
-      finished_at: string | null;
+      completed_at: string | null;
       error_message: string | null;
     }>
   >([]);
@@ -50,7 +51,11 @@ export function StorageRetentionBackup({
   const [backups, setBackups] = useState<
     Array<{
       id: string;
-      r2_key: string;
+      storage_key?: string;
+      r2_key?: string;
+      storage_provider?: string;
+      checksum_sha256?: string | null;
+      manifest_key?: string | null;
       backup_type: string;
       size_bytes: number;
       status: string;
@@ -129,7 +134,7 @@ export function StorageRetentionBackup({
 
   if (mode === 'storage_retention') {
     const d1Pct = storage ? Math.min(100, Math.round((storage.d1EstimatedMb / storage.d1TargetMb) * 100)) : 0;
-    const r2Pct = storage ? Math.min(100, Math.round((storage.r2EstimatedGb / 10) * 100)) : 0;
+    const b2Pct = storage ? Math.min(100, Math.round((storage.b2EstimatedMb / 10240) * 100)) : 0;
 
     return (
       <div className="space-y-6">
@@ -139,7 +144,7 @@ export function StorageRetentionBackup({
               Storage & 30-Day Data Retention Manager
             </h1>
             <p className="text-xs text-[#A1A1AA]">
-              D1 & R2 free-tier headroom monitor, Safe Mode protection, and strict 30-day receipt PII cleanup.
+              Cloudflare D1, Cloudinary Media, and Backblaze B2 Private Storage monitor + strict 30-day receipt PII cleanup.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -148,7 +153,7 @@ export function StorageRetentionBackup({
               onClick={() => setMediaOpen(true)}
               className="px-3.5 py-2 border border-[#3F3F46] text-xs text-white hover:border-white cursor-pointer"
             >
-              Manage R2 Media Library
+              Manage Media Library
             </button>
             <button
               type="button"
@@ -164,11 +169,11 @@ export function StorageRetentionBackup({
         {err && <div className="border border-[#EF4444]/50 bg-[#EF4444]/10 p-3 text-xs text-[#FCA5A5]">{err}</div>}
 
         {storage && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
             <div className="border border-[#27272A] bg-[#0B0B0D] p-5 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-white inline-flex items-center gap-2">
-                  <Database className="w-4 h-4" /> Cloudflare D1 Database Usage
+                  <Database className="w-4 h-4" /> Cloudflare D1 Database
                 </span>
                 <span className="text-xs uppercase text-[#D4D4D8]">{storage.d1WarningLevel}</span>
               </div>
@@ -184,18 +189,34 @@ export function StorageRetentionBackup({
             <div className="border border-[#27272A] bg-[#0B0B0D] p-5 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-white inline-flex items-center gap-2">
-                  <HardDrive className="w-4 h-4" /> Cloudflare R2 Bucket Storage
+                  <Cloud className="w-4 h-4" /> Cloudinary Website Media
                 </span>
-                <span className="text-xs uppercase text-[#D4D4D8]">{storage.r2WarningLevel}</span>
+                <span className="text-xs uppercase text-[#D4D4D8]">
+                  {storage.mediaProvider === 'cloudinary' ? 'Cloudinary' : 'Local Dev'}
+                </span>
               </div>
               <p className="text-xl font-semibold text-white tabular-nums">
-                {storage.r2EstimatedGb.toFixed(4)} GB / 7.0 GB threshold (10 GB tier)
+                {storage.mediaAssetsCount} assets · {storage.mediaEstimatedMb.toFixed(2)} MB
+              </p>
+              <p className="text-[11px] text-[#71717A]">{storage.mediaLimitNote}</p>
+            </div>
+
+            <div className="border border-[#27272A] bg-[#0B0B0D] p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-white inline-flex items-center gap-2">
+                  <HardDrive className="w-4 h-4" /> Backblaze B2 Private Bucket
+                </span>
+                <span className="text-xs uppercase text-[#D4D4D8]">{storage.b2WarningLevel}</span>
+              </div>
+              <p className="text-xl font-semibold text-white tabular-nums">
+                {storage.b2EstimatedMb.toFixed(3)} MB · {storage.b2BackupsCount} backups · {storage.b2ProofsCount} proofs
               </p>
               <div className="w-full h-2 bg-[#18181C]">
-                <div className="h-full bg-[#EAEAEA]" style={{ width: `${r2Pct}%` }} />
+                <div className="h-full bg-[#EAEAEA]" style={{ width: `${b2Pct}%` }} />
               </div>
               <p className="text-[11px] text-[#71717A]">
-                Safe Mode: <strong className="text-white">{storage.safeModeActive ? 'ACTIVE (Non-essential uploads blocked)' : 'Inactive'}</strong>
+                Safe Mode: <strong className="text-white">{storage.safeModeActive ? 'ACTIVE' : 'Inactive'}</strong> ·{' '}
+                {storage.b2LimitNote}
               </p>
             </div>
           </div>
@@ -222,7 +243,7 @@ export function StorageRetentionBackup({
             <div>
               <h2 className="text-sm font-semibold text-white">Automatic 30-Day Order & Customer Cleanup</h2>
               <p className="text-xs text-[#A1A1AA]">
-                Deletes individual orders, customer PII, and payment proofs 30 days after receipt (<code className="text-white">received_at</code>), while keeping business catalogue, site versions, and non-PII daily aggregates intact.
+                Deletes individual orders, customer PII, and private B2 payment proofs 30 days after receipt (<code className="text-white">received_at</code>), while keeping business catalogue, site versions, and non-PII daily aggregates intact.
               </p>
             </div>
             <button
@@ -286,6 +307,7 @@ export function StorageRetentionBackup({
                     <th className="p-2">Mode</th>
                     <th className="p-2">Status</th>
                     <th className="p-2 text-right">Orders Deleted</th>
+                    <th className="p-2 text-right">Proofs Purged</th>
                     <th className="p-2 text-right">Holds Skipped</th>
                   </tr>
                 </thead>
@@ -293,9 +315,10 @@ export function StorageRetentionBackup({
                   {runs.map((r) => (
                     <tr key={r.id}>
                       <td className="p-2 text-[#D4D4D8]">{formatKarachiDateTime(r.started_at)}</td>
-                      <td className="p-2">{r.run_mode}</td>
+                      <td className="p-2">{r.mode}</td>
                       <td className="p-2">{r.status}</td>
                       <td className="p-2 text-right tabular-nums">{r.deleted_orders_count}</td>
+                      <td className="p-2 text-right tabular-nums">{r.deleted_storage_count ?? r.deleted_r2_count ?? 0}</td>
                       <td className="p-2 text-right tabular-nums">{r.skipped_holds_count}</td>
                     </tr>
                   ))}
@@ -307,7 +330,7 @@ export function StorageRetentionBackup({
 
         <MediaPickerModal
           open={mediaOpen}
-          title="R2 Media Library & Usage Guard"
+          title="Cloudinary Media Library & Usage Guard"
           onClose={() => setMediaOpen(false)}
           onSelect={() => setMediaOpen(false)}
         />
@@ -315,12 +338,12 @@ export function StorageRetentionBackup({
     );
   }
 
-  // Backup & Restore Manager (Section 19)
+  // Backup & Restore Manager (Backblaze B2 Private Storage + SHA-256 Manifest Verification)
   const createBackup = async () => {
     setErr(null);
     try {
       await adminFetch('/admin/backups/create', { method: 'POST' });
-      setMsg('Encrypted D1 snapshot saved to private R2 backup bucket (7-day rolling expiry).');
+      setMsg('Encrypted D1 snapshot and manifest saved to private Backblaze B2 bucket (7-day rolling expiry).');
       await loadData();
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Backup creation failed.');
@@ -353,7 +376,7 @@ export function StorageRetentionBackup({
       );
       setRestoreConfirmId(null);
       setMsg(
-        `Backup restored safely. Pre-restore snapshot created and ${res.outcome.replayedTombstones} purge-manifest tombstone(s) replayed.`
+        `Backup integrity verified & restored safely. Pre-restore snapshot created and ${res.outcome.replayedTombstones} purge-manifest tombstone(s) replayed.`
       );
       await loadData();
     } catch (e: unknown) {
@@ -374,7 +397,7 @@ export function StorageRetentionBackup({
             Backup & Restore Manager
           </h1>
           <p className="text-xs text-[#A1A1AA]">
-            AES-GCM encrypted D1 snapshots (7-day rolling cap) + sanitized owner export + purge-manifest replay.
+            AES-256-GCM encrypted D1 snapshots on private Backblaze B2 (7-day rolling cap) + SHA-256 manifests + purge-manifest replay.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -407,6 +430,8 @@ export function StorageRetentionBackup({
             <tr>
               <th className="p-3">Created</th>
               <th className="p-3">Type</th>
+              <th className="p-3">Storage</th>
+              <th className="p-3">SHA-256 Checksum</th>
               <th className="p-3">Size</th>
               <th className="p-3">Auto-Expires (7-Day Cap)</th>
               <th className="p-3">By</th>
@@ -418,7 +443,11 @@ export function StorageRetentionBackup({
               <tr key={b.id}>
                 <td className="p-3 text-white">{formatKarachiDateTime(b.created_at)}</td>
                 <td className="p-3 uppercase">{b.backup_type}</td>
-                <td className="p-3 tabular-nums text-[#A1A1AA]">{Math.round(b.size_bytes / 1024)} KB</td>
+                <td className="p-3 uppercase text-[#A1A1AA]">{b.storage_provider || 'b2'}</td>
+                <td className="p-3 font-mono text-[11px] text-[#A1A1AA]">
+                  {b.checksum_sha256 ? `${b.checksum_sha256.slice(0, 12)}…` : 'Legacy'}
+                </td>
+                <td className="p-3 tabular-nums text-[#A1A1AA]">{Math.max(1, Math.round(b.size_bytes / 1024))} KB</td>
                 <td className="p-3 text-[#A1A1AA]">{formatKarachiDateTime(b.expires_at)}</td>
                 <td className="p-3 text-[#A1A1AA]">{b.created_by}</td>
                 <td className="p-3 text-right">
@@ -453,7 +482,7 @@ export function StorageRetentionBackup({
             ))}
             {backups.length === 0 && (
               <tr>
-                <td colSpan={6} className="p-6 text-center text-[#71717A]">
+                <td colSpan={8} className="p-6 text-center text-[#71717A]">
                   No backup snapshots yet. Create your first encrypted snapshot above.
                 </td>
               </tr>

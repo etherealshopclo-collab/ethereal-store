@@ -1,5 +1,5 @@
 {
   "name": "ETHEREAL",
-  "description": "ETHEREAL dark gothic anime streetwear storefront and separate owner admin panel on Cloudflare Pages, Workers, D1, and R2.",
+  "description": "ETHEREAL dark gothic anime streetwear storefront and separate owner admin panel on Cloudflare Pages, Workers, D1, Cloudinary, and Backblaze B2.",
   "requestFramePermissions": []
 }

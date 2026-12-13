@@ -5,17 +5,80 @@ import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import worker from './worker.js';
 import { createLocalD1Database } from './local-d1.js';
-import { createLocalR2Bucket } from './local-r2.js';
-import type { Env } from './types.js';
+import type { Env, LocalObjectData, LocalObjectStore } from './types.js';
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '../../..');
 const LOCAL_DATA_DIR = path.join(ROOT_DIR, '.local-data');
 const DB_PATH = path.join(LOCAL_DATA_DIR, 'ethereal-dev.sqlite');
-const MEDIA_DIR = path.join(LOCAL_DATA_DIR, 'r2-media');
-const BACKUP_DIR = path.join(LOCAL_DATA_DIR, 'r2-backups');
+const MEDIA_DIR = path.join(LOCAL_DATA_DIR, 'media-local');
+const BACKUP_DIR = path.join(LOCAL_DATA_DIR, 'b2-backups');
 
 const RUNTIME_SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const RUNTIME_BACKUP_KEY = process.env.BACKUP_ENCRYPTION_KEY || crypto.randomBytes(32).toString('hex');
+
+function createLocalObjectStore(rootDir: string): LocalObjectStore {
+  fs.mkdirSync(rootDir, { recursive: true });
+  const resolvePath = (key: string) => {
+    const safe = key.replace(/^\/+/, '').replace(/\.\./g, '');
+    const full = path.resolve(rootDir, safe);
+    if (!full.startsWith(path.resolve(rootDir))) {
+      throw new Error('Invalid local storage key path.');
+    }
+    return full;
+  };
+  return {
+    async put(key, body, contentType, metadata) {
+      const target = resolvePath(key);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      const buf = typeof body === 'string' ? Buffer.from(body, 'utf-8') : Buffer.from(body);
+      fs.writeFileSync(target, buf);
+      fs.writeFileSync(`${target}.meta.json`, JSON.stringify({ contentType, metadata: metadata ?? {} }));
+    },
+    async get(key): Promise<LocalObjectData | null> {
+      const target = resolvePath(key);
+      if (!fs.existsSync(target) || !fs.statSync(target).isFile()) return null;
+      const body = new Uint8Array(fs.readFileSync(target));
+      let contentType = 'application/octet-stream';
+      let metadata: Record<string, string> = {};
+      if (fs.existsSync(`${target}.meta.json`)) {
+        try {
+          const meta = JSON.parse(fs.readFileSync(`${target}.meta.json`, 'utf-8')) as {
+            contentType?: string;
+            metadata?: Record<string, string>;
+          };
+          if (meta.contentType) contentType = meta.contentType;
+          if (meta.metadata) metadata = meta.metadata;
+        } catch {
+          // ignore malformed meta
+        }
+      }
+      return { body, contentType, metadata };
+    },
+    async delete(key) {
+      const target = resolvePath(key);
+      if (fs.existsSync(target)) fs.unlinkSync(target);
+      if (fs.existsSync(`${target}.meta.json`)) fs.unlinkSync(`${target}.meta.json`);
+    },
+    async list(prefix = '') {
+      const items: Array<{ key: string; sizeBytes: number }> = [];
+      const walk = (dir: string) => {
+        if (!fs.existsSync(dir)) return;
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) walk(full);
+          else if (!entry.name.endsWith('.meta.json')) {
+            const rel = path.relative(rootDir, full).replace(/\\/g, '/');
+            if (!prefix || rel.startsWith(prefix)) {
+              items.push({ key: rel, sizeBytes: fs.statSync(full).size });
+            }
+          }
+        }
+      };
+      walk(rootDir);
+      return items;
+    },
+  };
+}
 
 async function applyLocalMigrations(db: D1Database) {
   const migrationsDir = path.join(ROOT_DIR, 'apps/api/migrations');
@@ -36,13 +99,11 @@ async function startServer() {
   const port = Number(process.env.PORT || 3000);
   const db = createLocalD1Database(DB_PATH);
   await applyLocalMigrations(db);
-  const mediaBucket = createLocalR2Bucket(MEDIA_DIR);
-  const backupBucket = createLocalR2Bucket(BACKUP_DIR);
+  const localMediaStore = createLocalObjectStore(MEDIA_DIR);
+  const localB2Store = createLocalObjectStore(BACKUP_DIR);
 
   const workerEnv: Env = {
     DB: db,
-    MEDIA_BUCKET: mediaBucket,
-    BACKUP_BUCKET: backupBucket,
     APP_ENV: process.env.APP_ENV || 'development',
     STORE_CURRENCY: 'PKR',
     STORE_TIMEZONE: 'Asia/Karachi',
@@ -52,9 +113,21 @@ async function startServer() {
     SESSION_SECRET: RUNTIME_SESSION_SECRET,
     BACKUP_ENCRYPTION_KEY: RUNTIME_BACKUP_KEY,
     OWNER_BOOTSTRAP_SECRET: process.env.OWNER_BOOTSTRAP_SECRET,
+    CLOUDINARY_CLOUD_NAME: process.env.CLOUDINARY_CLOUD_NAME || 'cslaqsdf',
+    CLOUDINARY_API_KEY: process.env.CLOUDINARY_API_KEY,
+    CLOUDINARY_API_SECRET: process.env.CLOUDINARY_API_SECRET,
+    B2_BUCKET_NAME: process.env.B2_BUCKET_NAME || 'ethereal-backups-dev',
+    B2_BUCKET_ID: process.env.B2_BUCKET_ID || 'cf812d8b0a9b6fb5a3210f12',
+    B2_REGION: process.env.B2_REGION || 'eu-central-003',
+    B2_ENDPOINT: process.env.B2_ENDPOINT || 'https://s3.eu-central-003.backblazeb2.com',
+    B2_KEY_ID: process.env.B2_KEY_ID,
+    B2_APPLICATION_KEY: process.env.B2_APPLICATION_KEY,
     GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
     GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
     GOOGLE_REDIRECT_URI: process.env.GOOGLE_REDIRECT_URI,
+    ADMIN_APP_URL: process.env.ADMIN_APP_URL,
+    LOCAL_MEDIA_STORE: localMediaStore,
+    LOCAL_B2_STORE: localB2Store,
   };
 
   const app = express();

@@ -145,18 +145,17 @@ async function runSeed(env: Env): Promise<void> {
   for (const spec of SEED_MEDIA_SPECS) {
     const hash = await sha256Hex(spec.svg);
     const bytes = new TextEncoder().encode(spec.svg);
-    await env.MEDIA_BUCKET.put(spec.r2Key, bytes, {
-      httpMetadata: {
-        contentType: 'image/svg+xml',
+    if (env.LOCAL_MEDIA_STORE) {
+      await env.LOCAL_MEDIA_STORE.put(spec.r2Key, bytes, 'image/svg+xml', {
         cacheControl: 'public, max-age=86400',
-      },
-    });
+      });
+    }
     const url = `/api/media/object/${encodeURIComponent(spec.r2Key)}`;
     await env.DB.prepare(
-      `INSERT OR IGNORE INTO media_assets (id, r2_key, url, mime_type, size_bytes, width, height, sha256, alt_text, focal_point, object_fit, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT OR IGNORE INTO media_assets (id, r2_key, storage_key, storage_provider, url, mime_type, size_bytes, width, height, sha256, alt_text, focal_point, object_fit, created_at)
+       VALUES (?, ?, ?, 'local', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
-      .bind(spec.id, spec.r2Key, url, 'image/svg+xml', bytes.byteLength, spec.width, spec.height, hash, spec.altText, spec.focalPoint, 'cover', now)
+      .bind(spec.id, spec.r2Key, spec.r2Key, url, 'image/svg+xml', bytes.byteLength, spec.width, spec.height, hash, spec.altText, spec.focalPoint, 'cover', now)
       .run();
 
     mediaMap[spec.id] = {
@@ -171,6 +170,7 @@ async function runSeed(env: Env): Promise<void> {
       altText: spec.altText,
       focalPoint: spec.focalPoint,
       objectFit: 'cover',
+      storageProvider: 'local',
       createdAt: now,
     };
   }

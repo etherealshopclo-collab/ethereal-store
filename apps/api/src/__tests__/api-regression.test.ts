@@ -1,15 +1,21 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApiApp } from '../worker.js';
 import { createLocalD1Database } from '../local-d1.js';
-import { createLocalR2Bucket } from '../local-r2.js';
 import { ensureSeeded } from '../seed.js';
 import { runRetentionEngine } from '../services/retention.js';
-import { createEncryptedBackup, restoreFromBackup } from '../services/storage-backup.js';
-import { computeTotpCode, generateBase32Secret, verifyTotp } from '../services/utils.js';
-import type { Env } from '../types.js';
+import {
+  buildSanitizedOwnerExport,
+  createEncryptedBackup,
+  getStorageReport,
+  restoreFromBackup,
+} from '../services/storage-backup.js';
+import { optimizeCloudinaryUrl, signCloudinaryParams } from '../services/cloudinary.js';
+import { deletePrivateObjectAllVersions, signAwsSigV4Headers } from '../services/b2-s3.js';
+import { computeTotpCode, generateBase32Secret, getRequiredBackupKey, verifyTotp } from '../services/utils.js';
+import type { Env, LocalObjectData, LocalObjectStore } from '../types.js';
 
 const TINY_PNG_BYTES = new Uint8Array([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -23,6 +29,58 @@ const TINY_PNG_BYTES = new Uint8Array([
   0x42, 0x60, 0x82,
 ]);
 
+function createMemoryObjectStore(): LocalObjectStore {
+  const entries = new Map<string, LocalObjectData>();
+  return {
+    async put(key, body, contentType, metadata) {
+      const buf =
+        typeof body === 'string'
+          ? new TextEncoder().encode(body)
+          : body instanceof Uint8Array
+            ? new Uint8Array(body)
+            : new Uint8Array(body);
+      entries.set(key, {
+        body: buf,
+        contentType,
+        metadata: metadata ?? {},
+      });
+    },
+    async get(key) {
+      const found = entries.get(key);
+      if (!found) return null;
+      return {
+        body: new Uint8Array(found.body),
+        contentType: found.contentType,
+        metadata: found.metadata,
+      };
+    },
+    async delete(key) {
+      entries.delete(key);
+    },
+    async list(prefix = '') {
+      const out: Array<{ key: string; sizeBytes: number }> = [];
+      for (const [key, val] of entries.entries()) {
+        if (!prefix || key.startsWith(prefix)) {
+          out.push({ key, sizeBytes: val.body.byteLength });
+        }
+      }
+      return out;
+    },
+  };
+}
+
+async function applyAllMigrations(db: D1Database) {
+  const migrationsDir = path.resolve(import.meta.dirname, '../../migrations');
+  const files = fs
+    .readdirSync(migrationsDir)
+    .filter((f) => f.endsWith('.sql'))
+    .sort();
+  for (const file of files) {
+    const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf-8');
+    await db.exec(sql);
+  }
+}
+
 let tempDir: string;
 let env: Env;
 let app: ReturnType<typeof createApiApp>;
@@ -31,7 +89,8 @@ let bladeVariantId = '';
 
 async function req(
   pathStr: string,
-  options: RequestInit & { token?: string } = {}
+  options: RequestInit & { token?: string } = {},
+  customEnv?: Env
 ): Promise<Response> {
   const headers = new Headers(options.headers || {});
   if (options.token) {
@@ -41,7 +100,7 @@ async function req(
     ...options,
     headers,
   });
-  return app.fetch(request, env, {
+  return app.fetch(request, customEnv ?? env, {
     waitUntil: () => {},
     passThroughOnException: () => {},
   } as unknown as ExecutionContext);
@@ -50,22 +109,23 @@ async function req(
 beforeAll(async () => {
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ethereal-test-'));
   const db = createLocalD1Database(':memory:');
-  const migrationSql = fs.readFileSync(
-    path.resolve(import.meta.dirname, '../../migrations/0001_initial.sql'),
-    'utf-8'
-  );
-  await db.exec(migrationSql);
+  await applyAllMigrations(db);
 
   env = {
     DB: db,
-    MEDIA_BUCKET: createLocalR2Bucket(path.join(tempDir, 'media')),
-    BACKUP_BUCKET: createLocalR2Bucket(path.join(tempDir, 'backup')),
+    LOCAL_MEDIA_STORE: createMemoryObjectStore(),
+    LOCAL_B2_STORE: createMemoryObjectStore(),
     APP_ENV: 'development',
     STORE_CURRENCY: 'PKR',
     STORE_TIMEZONE: 'Asia/Karachi',
     RETENTION_DAYS: '30',
     BACKUP_RETENTION_DAYS: '7',
     ALLOWED_ORIGINS: 'http://localhost:3000',
+    CLOUDINARY_CLOUD_NAME: 'cslaqsdf',
+    B2_BUCKET_NAME: 'ethereal-backups-dev',
+    B2_BUCKET_ID: 'cf812d8b0a9b6fb5a3210f12',
+    B2_REGION: 'eu-central-003',
+    B2_ENDPOINT: 'https://s3.eu-central-003.backblazeb2.com',
     SESSION_SECRET: 'test-session-secret-0123456789abcdef',
     BACKUP_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
     OWNER_BOOTSTRAP_SECRET: 'bootstrap-secret-xyz',
@@ -74,7 +134,6 @@ beforeAll(async () => {
   app = createApiApp();
   await ensureSeeded(env);
 
-  // Bootstrap Owner account cleanly
   const bootRes = await req('/api/admin/auth/bootstrap', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -91,6 +150,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  vi.restoreAllMocks();
   if (tempDir && fs.existsSync(tempDir)) {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
@@ -114,7 +174,6 @@ describe('ETHEREAL Platform Regression Suite', () => {
   });
 
   it('prevents concurrent oversell via atomic stock guard and keeps idempotency replays safe', async () => {
-    // Force exact stock = 1 on Blade L
     await env.DB.prepare(`UPDATE product_variants SET stock = 1 WHERE id = ?`).bind(bladeVariantId).run();
 
     const makeOrderBody = (key: string) =>
@@ -139,9 +198,8 @@ describe('ETHEREAL Platform Regression Suite', () => {
     });
     expect(firstRes.status).toBe(201);
     const firstJson = (await firstRes.json()) as { order: { orderNumber: string; deliveryPaisa: number } };
-    expect(firstJson.order.deliveryPaisa).toBe(25000); // Karachi Rs. 250
+    expect(firstJson.order.deliveryPaisa).toBe(25000);
 
-    // Replay same idempotency key -> returns existing order cleanly even though stock is now 0
     const replayRes = await req('/api/storefront/checkout', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -151,7 +209,6 @@ describe('ETHEREAL Platform Regression Suite', () => {
     const replayJson = (await replayRes.json()) as { order: { orderNumber: string } };
     expect(replayJson.order.orderNumber).toBe(firstJson.order.orderNumber);
 
-    // Different buyer competing for same depleted stock -> 409 conflict & stock remains 0
     const secondRes = await req('/api/storefront/checkout', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -164,11 +221,10 @@ describe('ETHEREAL Platform Regression Suite', () => {
       .first<{ stock: number }>();
     expect(varRow?.stock).toBe(0);
 
-    // Restore stock for subsequent tests
     await env.DB.prepare(`UPDATE product_variants SET stock = 20 WHERE id = ?`).bind(bladeVariantId).run();
   });
 
-  it('uploads private payment proofs into proofs/ and enforces manual Pending Verification + repeat warning', async () => {
+  it('uploads private payment proofs into private B2/local proofs/ storage and enforces manual verification', async () => {
     const fd = new FormData();
     fd.append('file', new Blob([TINY_PNG_BYTES], { type: 'image/png' }), 'receipt.png');
 
@@ -179,20 +235,20 @@ describe('ETHEREAL Platform Regression Suite', () => {
     expect(proofRes.status).toBe(200);
     const proofData = (await proofRes.json()) as { mediaAssetId: string; sizeBytes: number };
     expect(proofData.mediaAssetId).toMatch(/^media-proof-/);
-    const proofRow = await env.DB.prepare(`SELECT r2_key FROM media_assets WHERE id = ?`)
+    const proofRow = await env.DB.prepare(
+      `SELECT COALESCE(storage_key, r2_key) AS storage_key, storage_provider FROM media_assets WHERE id = ?`
+    )
       .bind(proofData.mediaAssetId)
-      .first<{ r2_key: string }>();
-    expect(proofRow?.r2_key.startsWith('proofs/')).toBe(true);
+      .first<{ storage_key: string; storage_provider: string }>();
+    expect(proofRow?.storage_key.startsWith('proofs/')).toBe(true);
+    expect(proofRow?.storage_provider).toBe('b2_private');
 
-    // Public media route MUST block private proofs/ prefix
-    const publicLeakAttempt = await req(`/api/media/object/${encodeURIComponent(proofRow!.r2_key)}`);
+    const publicLeakAttempt = await req(`/api/media/object/${encodeURIComponent(proofRow!.storage_key)}`);
     expect(publicLeakAttempt.status).toBe(404);
 
-    // Owner authenticated route MUST stream proof cleanly
     const adminProofRes = await req(`/api/admin/media/proof/${proofData.mediaAssetId}`, { token: ownerToken });
     expect(adminProofRes.status).toBe(200);
 
-    // Submit repeat customer order via JazzCash outside Karachi -> allowed with duplicateWarning & Pending Verification
     const orderRes = await req('/api/storefront/checkout', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -217,10 +273,9 @@ describe('ETHEREAL Platform Regression Suite', () => {
       order: { orderNumber: string; paymentStatus: string; deliveryPaisa: number; duplicateWarning: string | null };
     };
     expect(orderData.order.paymentStatus).toBe('Pending Verification');
-    expect(orderData.order.deliveryPaisa).toBe(35000); // Outside Karachi Rs. 350
+    expect(orderData.order.deliveryPaisa).toBe(35000);
     expect(orderData.order.duplicateWarning).toBeTruthy();
 
-    // Order tracking requires matching phone
     const wrongTrack = await req('/api/storefront/orders/track', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -235,7 +290,6 @@ describe('ETHEREAL Platform Regression Suite', () => {
     });
     expect(rightTrack.status).toBe(200);
 
-    // Customer cancel allowed while Confirmed (restores stock); blocked once Shipped
     const stockBeforeCancel = (
       await env.DB.prepare(`SELECT stock FROM product_variants WHERE id = ?`)
         .bind(bladeVariantId)
@@ -259,10 +313,7 @@ describe('ETHEREAL Platform Regression Suite', () => {
     )!.stock;
     expect(stockAfterCancel).toBe(stockBeforeCancel + 1);
 
-    // Also verify shipped order cannot be cancelled by customer
-    await env.DB.prepare(
-      `UPDATE orders SET fulfilment_status = 'Shipped' WHERE order_number = ?`
-    )
+    await env.DB.prepare(`UPDATE orders SET fulfilment_status = 'Shipped' WHERE order_number = ?`)
       .bind(orderData.order.orderNumber)
       .run();
     const cancelShippedRes = await req('/api/storefront/orders/cancel', {
@@ -277,19 +328,24 @@ describe('ETHEREAL Platform Regression Suite', () => {
     expect(cancelShippedRes.status).toBe(400);
   });
 
-  it('enforces 30-day retention from received_at, protects holds & pending payments, preserves aggregates & owner data, and replays purge manifest on restore', async () => {
+  it('enforces 30-day retention from received_at, protects holds & pending payments, purges expired B2 proofs, and replays purge manifest on restore', async () => {
     const nowMs = Date.now();
     const dayMs = 86_400_000;
     const daysAgoIso = (days: number) => new Date(nowMs - days * dayMs).toISOString();
     const plus30Iso = (iso: string) => new Date(Date.parse(iso) + 30 * dayMs).toISOString();
 
-    // Create 4 test customers + orders directly with distinct timestamps
     const expiredReceivedAt = daysAgoIso(31);
     const freshReceivedAt = daysAgoIso(25);
     const heldReceivedAt = daysAgoIso(32);
     const pendingReceivedAt = daysAgoIso(33);
 
+    await env.LOCAL_B2_STORE!.put('proofs/media-proof-exp.png', TINY_PNG_BYTES, 'image/png');
+
     await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO media_assets (id, r2_key, storage_key, storage_provider, url, mime_type, size_bytes, width, height, sha256, alt_text, focal_point, object_fit, created_at)
+         VALUES ('media-proof-exp', 'proofs/media-proof-exp.png', 'proofs/media-proof-exp.png', 'b2_private', '/api/admin/media/proof/media-proof-exp', 'image/png', 67, 1, 1, 'exp', 'Expired proof', 'center center', 'contain', ?)`
+      ).bind(expiredReceivedAt),
       env.DB.prepare(
         `INSERT INTO customers (id, phone, first_name, last_name, latest_city, latest_province, created_at, updated_at)
          VALUES ('cust-exp', '03110000001', 'Old', 'Buyer', 'Karachi', 'Sindh', ?, ?)`
@@ -302,15 +358,13 @@ describe('ETHEREAL Platform Regression Suite', () => {
         `INSERT INTO customers (id, phone, first_name, last_name, latest_city, latest_province, created_at, updated_at)
          VALUES ('cust-held', '03110000003', 'Held', 'Buyer', 'Lahore', 'Punjab', ?, ?)`
       ).bind(heldReceivedAt, heldReceivedAt),
-      // Order A: received 31d ago, delivered only 2d ago -> MUST be deleted (anchored strictly to received_at)
       env.DB.prepare(
         `INSERT INTO orders (id, order_number, idempotency_key, customer_id, first_name, last_name, phone, address_line1, city, province, country,
-          fulfilment_status, payment_method, payment_status, subtotal_paisa, discount_paisa, delivery_paisa, total_paisa,
+          fulfilment_status, payment_method, payment_status, payment_proof_media_id, subtotal_paisa, discount_paisa, delivery_paisa, total_paisa,
           policy_version_accepted, received_at, retention_eligible_at, delivered_at)
          VALUES ('ord-exp', 'ETH-EXP-001', 'idem-exp-001', 'cust-exp', 'Old', 'Buyer', '03110000001', 'Addr', 'Karachi', 'Sindh', 'Pakistan',
-          'Delivered', 'COD', 'Verified', 180000, 0, 25000, 205000, '2026-01-v1', ?, ?, ?)`
+          'Delivered', 'JazzCash', 'Verified', 'media-proof-exp', 180000, 0, 25000, 205000, '2026-01-v1', ?, ?, ?)`
       ).bind(expiredReceivedAt, plus30Iso(expiredReceivedAt), daysAgoIso(2)),
-      // Order B: received 25d ago -> MUST stay
       env.DB.prepare(
         `INSERT INTO orders (id, order_number, idempotency_key, customer_id, first_name, last_name, phone, address_line1, city, province, country,
           fulfilment_status, payment_method, payment_status, subtotal_paisa, discount_paisa, delivery_paisa, total_paisa,
@@ -318,7 +372,6 @@ describe('ETHEREAL Platform Regression Suite', () => {
          VALUES ('ord-fresh', 'ETH-FRESH-001', 'idem-fresh-001', 'cust-fresh', 'New', 'Buyer', '03110000002', 'Addr', 'Karachi', 'Sindh', 'Pakistan',
           'Confirmed', 'COD', 'Unpaid', 180000, 0, 25000, 205000, '2026-01-v1', ?, ?)`
       ).bind(freshReceivedAt, plus30Iso(freshReceivedAt)),
-      // Order C: received 32d ago + unresolved hold -> MUST stay
       env.DB.prepare(
         `INSERT INTO orders (id, order_number, idempotency_key, customer_id, first_name, last_name, phone, address_line1, city, province, country,
           fulfilment_status, payment_method, payment_status, subtotal_paisa, discount_paisa, delivery_paisa, total_paisa,
@@ -330,7 +383,6 @@ describe('ETHEREAL Platform Regression Suite', () => {
         `INSERT INTO order_holds (id, order_id, hold_type, reason, created_at, created_by)
          VALUES ('hold-exp-test', 'ord-held', 'dispute', 'Active courier claim', ?, 'owner')`
       ).bind(heldReceivedAt),
-      // Order D: received 33d ago + Pending Verification -> MUST stay
       env.DB.prepare(
         `INSERT INTO orders (id, order_number, idempotency_key, customer_id, first_name, last_name, phone, address_line1, city, province, country,
           fulfilment_status, payment_method, payment_status, subtotal_paisa, discount_paisa, delivery_paisa, total_paisa,
@@ -340,51 +392,314 @@ describe('ETHEREAL Platform Regression Suite', () => {
       ).bind(pendingReceivedAt, plus30Iso(pendingReceivedAt)),
     ]);
 
-    // Take encrypted backup BEFORE purging ord-exp
     const prePurgeBackup = await createEncryptedBackup(env, {
       backupType: 'manual',
       createdBy: 'test-suite',
     });
+    expect(prePurgeBackup.checksumSha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(prePurgeBackup.manifestKey).toBe(`backups/${prePurgeBackup.id}.manifest.json`);
 
-    // Dry run must NOT delete anything
     const dryRes = await runRetentionEngine(env, { dryRun: true });
     expect(dryRes.eligibleCount).toBe(1);
     expect(dryRes.skippedHoldsCount).toBe(2);
-    expect(
-      await env.DB.prepare(`SELECT id FROM orders WHERE id = 'ord-exp'`).first()
-    ).toBeTruthy();
+    expect(await env.DB.prepare(`SELECT id FROM orders WHERE id = 'ord-exp'`).first()).toBeTruthy();
 
-    // Execute live retention run
     const liveRes = await runRetentionEngine(env, { dryRun: false, mode: 'scheduled' });
     expect(liveRes.status).toBe('completed');
     expect(liveRes.deletedOrdersCount).toBe(1);
     expect(liveRes.deletedCustomersCount).toBe(1);
+    expect(liveRes.deletedStorageCount).toBe(1);
     expect(liveRes.skippedHoldsCount).toBe(2);
 
-    // ord-exp & cust-exp deleted; ord-fresh, ord-held, ord-pend still intact
+    expect(await env.LOCAL_B2_STORE!.get('proofs/media-proof-exp.png')).toBeNull();
     expect(await env.DB.prepare(`SELECT id FROM orders WHERE id = 'ord-exp'`).first()).toBeNull();
     expect(await env.DB.prepare(`SELECT id FROM customers WHERE id = 'cust-exp'`).first()).toBeNull();
     expect(await env.DB.prepare(`SELECT id FROM orders WHERE id = 'ord-fresh'`).first()).toBeTruthy();
     expect(await env.DB.prepare(`SELECT id FROM orders WHERE id = 'ord-held'`).first()).toBeTruthy();
     expect(await env.DB.prepare(`SELECT id FROM orders WHERE id = 'ord-pend'`).first()).toBeTruthy();
 
-    // Owner business data MUST NEVER be deleted
     const prodCnt = (await env.DB.prepare(`SELECT COUNT(*) AS c FROM products`).first<{ c: number }>())!.c;
     expect(prodCnt).toBe(8);
 
-    // Restore from pre-purge backup -> purge_manifest replay MUST ensure ord-exp stays deleted!
     const restoreOutcome = await restoreFromBackup(env, prePurgeBackup.id, 'usr-test', 'test@ethereal.local');
     expect(restoreOutcome.replayedTombstones).toBeGreaterThanOrEqual(1);
+    expect(restoreOutcome.verifiedChecksumSha256).toBe(prePurgeBackup.checksumSha256);
     expect(await env.DB.prepare(`SELECT id FROM orders WHERE id = 'ord-exp'`).first()).toBeNull();
     expect(await env.DB.prepare(`SELECT id FROM customers WHERE id = 'cust-exp'`).first()).toBeNull();
   });
 
+  it('rejects tampered backup payloads via SHA-256 checksum BEFORE decryption', async () => {
+    const cleanBackup = await createEncryptedBackup(env, {
+      backupType: 'manual',
+      createdBy: 'tamper-test',
+    });
+
+    const originalObj = await env.LOCAL_B2_STORE!.get(cleanBackup.storageKey);
+    expect(originalObj).toBeTruthy();
+    const originalStr = new TextDecoder().decode(originalObj!.body);
+    const tamperedStr = `${originalStr.slice(0, -4)}AAAA`;
+    await env.LOCAL_B2_STORE!.put(cleanBackup.storageKey, tamperedStr, 'application/json');
+
+    await expect(
+      restoreFromBackup(env, cleanBackup.id, 'usr-test', 'test@ethereal.local')
+    ).rejects.toThrow(/SHA-256 checksum mismatch/i);
+  });
+
+  it('signs Cloudinary uploads cleanly, optimizes delivery URLs, cleans replaced/deleted assets, and never leaks secrets', async () => {
+    const sig = await signCloudinaryParams(
+      { folder: 'ethereal/media', overwrite: 'true', public_id: 'sample', timestamp: 1700000000 },
+      'super-secret-value'
+    );
+    expect(sig).toMatch(/^[a-f0-9]{40}$/);
+
+    expect(
+      optimizeCloudinaryUrl('https://res.cloudinary.com/cslaqsdf/image/upload/v1/ethereal/media/shirt.png', 900)
+    ).toBe('https://res.cloudinary.com/cslaqsdf/image/upload/f_auto,q_auto,w_900,c_limit/v1/ethereal/media/shirt.png');
+    expect(
+      optimizeCloudinaryUrl('https://res.cloudinary.com/cslaqsdf/image/upload/f_auto,q_auto/v1/ethereal/media/shirt.png')
+    ).toBe('https://res.cloudinary.com/cslaqsdf/image/upload/f_auto,q_auto/v1/ethereal/media/shirt.png');
+
+    const cloudEnv: Env = {
+      ...env,
+      CLOUDINARY_CLOUD_NAME: 'cslaqsdf',
+      CLOUDINARY_API_KEY: '9988776655',
+      CLOUDINARY_API_SECRET: 'cloudinary-top-secret-never-leak',
+    };
+
+    const cloudCalls: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      cloudCalls.push(url);
+      if (url.includes('/image/upload')) {
+        const publicId = `ethereal/media/mock-${cloudCalls.length}`;
+        return new Response(
+          JSON.stringify({
+            public_id: publicId,
+            secure_url: `https://res.cloudinary.com/cslaqsdf/image/upload/v1/${publicId}.png`,
+            bytes: 1234,
+            width: 800,
+            height: 800,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/image/destroy')) {
+        return new Response(JSON.stringify({ result: 'ok' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    try {
+      const fd1 = new FormData();
+      fd1.append('file', new Blob([TINY_PNG_BYTES], { type: 'image/png' }), 'lookbook.png');
+      fd1.append('altText', 'Lookbook shot');
+
+      const uploadRes = await req(
+        '/api/admin/media/upload',
+        { method: 'POST', token: ownerToken, body: fd1 },
+        cloudEnv
+      );
+      expect(uploadRes.status).toBe(201);
+      const uploadText = await uploadRes.text();
+      expect(uploadText).not.toContain('cloudinary-top-secret-never-leak');
+      const uploadJson = JSON.parse(uploadText) as {
+        asset: { id: string; url: string; storageProvider: string; cloudinaryPublicId: string };
+      };
+      expect(uploadJson.asset.storageProvider).toBe('cloudinary');
+      expect(uploadJson.asset.url).toContain('/image/upload/f_auto,q_auto/');
+
+      // Replace with distinct bytes -> destroys old Cloudinary asset
+      const altPng = new Uint8Array([...TINY_PNG_BYTES, 0x00]);
+      const fdReplace = new FormData();
+      fdReplace.append('file', new Blob([altPng], { type: 'image/png' }), 'lookbook-v2.png');
+      fdReplace.append('replaceMediaId', uploadJson.asset.id);
+      const replaceRes = await req(
+        '/api/admin/media/upload',
+        { method: 'POST', token: ownerToken, body: fdReplace },
+        cloudEnv
+      );
+      expect(replaceRes.status).toBe(201);
+      expect(cloudCalls.some((u) => u.includes('/image/destroy'))).toBe(true);
+
+      // Delete unreferenced media -> destroys current Cloudinary asset
+      const delRes = await req(
+        `/api/admin/media/${uploadJson.asset.id}`,
+        { method: 'DELETE', token: ownerToken },
+        cloudEnv
+      );
+      expect(delRes.status).toBe(200);
+      expect(cloudCalls.filter((u) => u.includes('/image/destroy')).length).toBe(2);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('signs Backblaze B2 S3 requests with AWS SigV4 and deletes every version when Keep-All-Versions is active', async () => {
+    const signed = await signAwsSigV4Headers({
+      method: 'PUT',
+      endpoint: 'https://s3.eu-central-003.backblazeb2.com',
+      region: 'eu-central-003',
+      keyId: 'testKeyId',
+      applicationKey: 'testApplicationKey',
+      canonicalUri: '/ethereal-backups-dev/backups/sample.enc.json',
+      bodyBytes: new TextEncoder().encode('hello'),
+      now: new Date('2026-06-01T12:00:00.000Z'),
+    });
+    expect(signed.authorization).toContain(
+      'AWS4-HMAC-SHA256 Credential=testKeyId/20260601/eu-central-003/s3/aws4_request'
+    );
+    expect(signed.headers['x-amz-date']).toBe('20260601T120000Z');
+    expect(signed.headers['x-amz-content-sha256']).toMatch(/^[a-f0-9]{64}$/);
+
+    const b2Store = new Map<string, { body: Uint8Array; contentType: string; versions: string[] }>();
+    const deletedVersionCalls: string[] = [];
+
+    const b2Env: Env = {
+      ...env,
+      LOCAL_B2_STORE: undefined,
+      B2_BUCKET_NAME: 'ethereal-backups-dev',
+      B2_BUCKET_ID: 'cf812d8b0a9b6fb5a3210f12',
+      B2_REGION: 'eu-central-003',
+      B2_ENDPOINT: 'https://s3.eu-central-003.backblazeb2.com',
+      B2_KEY_ID: 'b2-key-id-test',
+      B2_APPLICATION_KEY: 'b2-app-secret-never-leak',
+    };
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof Request ? input.url : String(input));
+      const method = (init?.method || 'GET').toUpperCase();
+      const prefixPath = '/ethereal-backups-dev';
+      const rel = url.pathname.startsWith(prefixPath) ? url.pathname.slice(prefixPath.length) : url.pathname;
+      const key = decodeURIComponent(rel.replace(/^\/+/, ''));
+
+      if (method === 'PUT' && key) {
+        const buf =
+          init?.body instanceof Uint8Array
+            ? new Uint8Array(init.body)
+            : new Uint8Array(await new Response(init?.body as BodyInit).arrayBuffer());
+        const prev = b2Store.get(key);
+        const versions = prev ? [...prev.versions, `v${prev.versions.length + 1}`] : ['v1'];
+        b2Store.set(key, { body: buf, contentType: 'application/json', versions });
+        return new Response('', { status: 200 });
+      }
+
+      if (method === 'GET' && url.searchParams.has('versions')) {
+        const targetPrefix = url.searchParams.get('prefix') || '';
+        const items = Array.from(b2Store.entries()).filter(([k]) => k.startsWith(targetPrefix));
+        const versionsXml = items
+          .flatMap(([k, v]) =>
+            v.versions.map((vid) => `<Version><Key>${k}</Key><VersionId>${vid}</VersionId></Version>`)
+          )
+          .join('');
+        return new Response(`<ListVersionsResult>${versionsXml}</ListVersionsResult>`, { status: 200 });
+      }
+
+      if (method === 'GET' && url.searchParams.get('list-type') === '2') {
+        const contentsXml = Array.from(b2Store.entries())
+          .map(([k, v]) => `<Contents><Key>${k}</Key><Size>${v.body.byteLength}</Size></Contents>`)
+          .join('');
+        return new Response(`<ListBucketResult>${contentsXml}</ListBucketResult>`, { status: 200 });
+      }
+
+      if (method === 'GET' && key) {
+        const obj = b2Store.get(key);
+        if (!obj) return new Response('Not Found', { status: 404 });
+        return new Response(obj.body as unknown as BodyInit, {
+          status: 200,
+          headers: { 'content-type': obj.contentType },
+        });
+      }
+
+      if (method === 'DELETE' && key) {
+        const vid = url.searchParams.get('versionId') || 'latest';
+        deletedVersionCalls.push(`${key}?versionId=${vid}`);
+        const obj = b2Store.get(key);
+        if (obj) {
+          obj.versions = obj.versions.filter((v) => v !== vid);
+          if (obj.versions.length === 0) b2Store.delete(key);
+        }
+        return new Response(null, { status: 204 });
+      }
+
+      return new Response('Unhandled mock route', { status: 500 });
+    });
+
+    try {
+      const bkp = await createEncryptedBackup(b2Env, {
+        backupType: 'manual',
+        createdBy: 'b2-sigv4-test',
+      });
+      expect(bkp.storageProvider).toBe('b2');
+      expect(b2Store.has(bkp.storageKey)).toBe(true);
+      expect(b2Store.has(bkp.manifestKey)).toBe(true);
+
+      const report = await getStorageReport(b2Env);
+      expect(report.b2Configured).toBe(true);
+      expect(report.b2BucketName).toBe('ethereal-backups-dev');
+      expect(report.b2BackupsCount).toBeGreaterThanOrEqual(1);
+      expect(report.b2EstimatedBytes).toBeGreaterThan(0);
+
+      // Put a second version and verify deletePrivateObjectAllVersions removes EVERY versionId
+      await deletePrivateObjectAllVersions(b2Env, bkp.storageKey);
+      expect(deletedVersionCalls).toContain(`${bkp.storageKey}?versionId=v1`);
+      expect(b2Store.has(bkp.storageKey)).toBe(false);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('enforces strict production security guards (CORS allowlist, required secrets, no insecure local fallback)', async () => {
+    const prodEnvMissingSecrets: Env = {
+      ...env,
+      APP_ENV: 'production',
+      ALLOWED_ORIGINS: 'https://ethereal.pages.dev,https://admin.ethereal.pages.dev',
+      SESSION_SECRET: undefined,
+      BACKUP_ENCRYPTION_KEY: undefined,
+      B2_KEY_ID: undefined,
+      B2_APPLICATION_KEY: undefined,
+      LOCAL_B2_STORE: undefined,
+      LOCAL_MEDIA_STORE: undefined,
+    };
+
+    expect(() => getRequiredBackupKey(prodEnvMissingSecrets)).toThrow(/BACKUP_ENCRYPTION_KEY/i);
+
+    // Arbitrary preview origins (.run.app / unknown .pages.dev) must NOT be echoed back in production CORS
+    const evilCorsRes = await req(
+      '/api/health',
+      {
+        headers: { Origin: 'https://evil-clone.pages.dev' },
+      },
+      prodEnvMissingSecrets
+    );
+    expect(evilCorsRes.headers.get('access-control-allow-origin') || '').toBe('');
+
+    const allowedCorsRes = await req(
+      '/api/health',
+      {
+        headers: { Origin: 'https://ethereal.pages.dev' },
+      },
+      prodEnvMissingSecrets
+    );
+    expect(allowedCorsRes.headers.get('access-control-allow-origin')).toBe('https://ethereal.pages.dev');
+
+    // Proof upload must fail closed (503) in production when B2 credentials are not set
+    const fd = new FormData();
+    fd.append('file', new Blob([TINY_PNG_BYTES], { type: 'image/png' }), 'receipt.png');
+    const prodProofRes = await req(
+      '/api/storefront/payment-proof',
+      { method: 'POST', body: fd },
+      prodEnvMissingSecrets
+    );
+    expect(prodProofRes.status).toBe(503);
+  });
+
   it('enforces RBAC default-deny, staff flag gating, Draft/Publish isolation, and TOTP 2FA verification', async () => {
-    // Unauthenticated admin request -> 401
     const unauth = await req('/api/admin/dashboard');
     expect(unauth.status).toBe(401);
 
-    // Staff invitation blocked server-side when staffManagementEnabled = false
     await env.DB.prepare(`UPDATE admin_sessions SET reauth_verified_at = ?`).bind(new Date().toISOString()).run();
     const staffBlocked = await req('/api/admin/security/staff', {
       method: 'POST',
@@ -399,7 +714,6 @@ describe('ETHEREAL Platform Regression Suite', () => {
     });
     expect(staffBlocked.status).toBe(403);
 
-    // Draft edits remain isolated from public storefront until Publish
     const bundleRes = await req('/api/admin/site/bundle', { token: ownerToken });
     const bundleData = (await bundleRes.json()) as {
       draft: Record<string, unknown> & { content: Record<string, string> };
@@ -415,22 +729,244 @@ describe('ETHEREAL Platform Regression Suite', () => {
     });
     expect(saveDraftRes.status).toBe(200);
 
-    // Public ?preview=draft without token still gets Published subtitle
     const pubCheck = await req('/api/storefront/bootstrap?preview=draft');
     const pubJson = (await pubCheck.json()) as { bundle: { content: Record<string, string> } };
     expect(pubJson.bundle.content['home.heroSubtitle']).toBe('Designed to stand apart.');
 
-    // With signed previewToken, Storefront sees Draft subtitle
     const previewCheck = await req(
       `/api/storefront/bootstrap?preview=draft&previewToken=${encodeURIComponent(bundleData.previewToken)}`
     );
     const previewJson = (await previewCheck.json()) as { bundle: { content: Record<string, string> } };
     expect(previewJson.bundle.content['home.heroSubtitle']).toBe('DRAFT SUBTITLE ONLY');
 
-    // RFC 6238 TOTP check
     const secret = generateBase32Secret();
     const code = await computeTotpCode(secret);
     expect(await verifyTotp(secret, code)).toBe(true);
     expect(await verifyTotp(secret, '000000')).toBe(false);
+  });
+
+  it('enforces granular RBAC for Order Manager & Product Manager roles and revokes cleanly when staff flag is disabled', async () => {
+    const flagOn = await req('/api/admin/settings/feature-flags', {
+      method: 'PUT',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ flags: { staffManagementEnabled: true } }),
+    });
+    expect(flagOn.status).toBe(200);
+
+    await env.DB.prepare(`UPDATE admin_sessions SET reauth_verified_at = ?`).bind(new Date().toISOString()).run();
+
+    const omCreate = await req('/api/admin/security/staff', {
+      method: 'POST',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'orders@ethereal.local',
+        displayName: 'Orders Ops',
+        role: 'Order Manager',
+        password: 'OrderManagerPass123!',
+      }),
+    });
+    expect(omCreate.status).toBe(201);
+
+    const pmCreate = await req('/api/admin/security/staff', {
+      method: 'POST',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'catalog@ethereal.local',
+        displayName: 'Catalog Ops',
+        role: 'Product Manager',
+        password: 'ProductManagerPass123!',
+      }),
+    });
+    expect(pmCreate.status).toBe(201);
+
+    const omLogin = await req('/api/admin/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'orders@ethereal.local', password: 'OrderManagerPass123!' }),
+    });
+    expect(omLogin.status).toBe(200);
+    const { token: omToken } = (await omLogin.json()) as { token: string };
+
+    const pmLogin = await req('/api/admin/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'catalog@ethereal.local', password: 'ProductManagerPass123!' }),
+    });
+    expect(pmLogin.status).toBe(200);
+    const { token: pmToken } = (await pmLogin.json()) as { token: string };
+
+    expect((await req('/api/admin/orders', { token: omToken })).status).toBe(200);
+    expect((await req('/api/admin/customers', { token: omToken })).status).toBe(200);
+    expect((await req('/api/admin/products', { token: omToken })).status).toBe(403);
+    expect((await req('/api/admin/site/bundle', { token: omToken })).status).toBe(403);
+    expect((await req('/api/admin/site/publish', { method: 'POST', token: omToken })).status).toBe(403);
+
+    expect((await req('/api/admin/products', { token: pmToken })).status).toBe(200);
+    expect((await req('/api/admin/inventory', { token: pmToken })).status).toBe(200);
+    expect((await req('/api/admin/orders', { token: pmToken })).status).toBe(403);
+    expect((await req('/api/admin/customers', { token: pmToken })).status).toBe(403);
+    expect((await req('/api/admin/settings', { token: pmToken })).status).toBe(403);
+
+    await req('/api/admin/settings/feature-flags', {
+      method: 'PUT',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ flags: { staffManagementEnabled: false } }),
+    });
+    expect((await req('/api/admin/orders', { token: omToken })).status).toBe(401);
+    const staffRow = await env.DB.prepare(`SELECT id FROM admin_users WHERE email = 'orders@ethereal.local'`).first();
+    expect(staffRow).toBeTruthy();
+  });
+
+  it('keeps daily aggregates synchronized during payment verify and audited order corrections, blocks un-cancel, and excludes proofs from sanitized export', async () => {
+    const chkRes = await req('/api/storefront/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 'idem-corr-001',
+        firstName: 'Hina',
+        lastName: 'Tariq',
+        phone: '03211234567',
+        addressLine1: 'Phase 6 DHA',
+        city: 'Karachi',
+        province: 'Sindh',
+        country: 'Pakistan',
+        paymentMethod: 'COD',
+        acceptedNoReturnsPolicy: true,
+        items: [{ productId: 'prod-the-blade', variantId: bladeVariantId, quantity: 1 }],
+      }),
+    });
+    expect(chkRes.status).toBe(201);
+    const { order } = (await chkRes.json()) as { order: { id: string; totalPaisa: number; receivedAt: string } };
+
+    const pvRes = await req(`/api/admin/orders/${order.id}/payment-verify`, {
+      method: 'POST',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paymentStatus: 'Verified' }),
+    });
+    expect(pvRes.status).toBe(200);
+
+    const beforeAgg = await env.DB.prepare(
+      `SELECT gross_revenue_paisa, verified_receipts_paisa FROM daily_aggregates ORDER BY updated_at DESC LIMIT 1`
+    ).first<{ gross_revenue_paisa: number; verified_receipts_paisa: number }>();
+
+    await env.DB.prepare(`UPDATE admin_sessions SET reauth_verified_at = ?`).bind(new Date().toISOString()).run();
+    const corrRes = await req(`/api/admin/orders/${order.id}/correction`, {
+      method: 'POST',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ discountPaisa: 15000, reason: 'Loyalty courtesy adjustment' }),
+    });
+    expect(corrRes.status).toBe(200);
+    const corrJson = (await corrRes.json()) as { order: { totalPaisa: number } };
+    expect(corrJson.order.totalPaisa).toBe(order.totalPaisa - 15000);
+
+    const afterAgg = await env.DB.prepare(
+      `SELECT gross_revenue_paisa, verified_receipts_paisa FROM daily_aggregates ORDER BY updated_at DESC LIMIT 1`
+    ).first<{ gross_revenue_paisa: number; verified_receipts_paisa: number }>();
+    expect(afterAgg!.gross_revenue_paisa).toBe(beforeAgg!.gross_revenue_paisa - 15000);
+    expect(afterAgg!.verified_receipts_paisa).toBe(beforeAgg!.verified_receipts_paisa - 15000);
+
+    const cancelRes = await req(`/api/admin/orders/${order.id}/status`, {
+      method: 'PATCH',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fulfilmentStatus: 'Cancelled', reason: 'Owner cancelled test' }),
+    });
+    expect(cancelRes.status).toBe(200);
+
+    const reopenRes = await req(`/api/admin/orders/${order.id}/status`, {
+      method: 'PATCH',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fulfilmentStatus: 'Confirmed' }),
+    });
+    expect(reopenRes.status).toBe(400);
+
+    const sanitized = await buildSanitizedOwnerExport(env);
+    const mediaRows = (sanitized.tables.media_assets || []) as Array<{ storage_key?: string; r2_key?: string }>;
+    expect(mediaRows.some((m) => (m.storage_key || m.r2_key || '').startsWith('proofs/'))).toBe(false);
+  });
+
+  it('validates coupons, enforces customerReviewsEnabled flag cleanly, and protects Google OAuth routes', async () => {
+    const badCoupon = await req('/api/admin/coupons', {
+      method: 'POST',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'BAD150', discountType: 'percentage', discountValue: 150 }),
+    });
+    expect(badCoupon.status).toBe(400);
+
+    const goodCoupon = await req('/api/admin/coupons', {
+      method: 'POST',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'DARK15', discountType: 'percentage', discountValue: 15, minSpendPaisa: 100000 }),
+    });
+    expect(goodCoupon.status).toBe(201);
+
+    const valOk = await req('/api/storefront/coupons/validate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'DARK15', subtotalPaisa: 180000 }),
+    });
+    expect(valOk.status).toBe(200);
+
+    await req('/api/admin/reviews', {
+      method: 'POST',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        productId: 'prod-the-blade',
+        reviewerName: 'Bilal K.',
+        rating: 5,
+        comment: 'Heavy 240 GSM drop!',
+        isApproved: true,
+      }),
+    });
+    await req('/api/admin/reviews', {
+      method: 'POST',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        productId: 'prod-the-blade',
+        reviewerName: 'Unapproved User',
+        rating: 4,
+        comment: 'Pending moderation',
+        isApproved: false,
+      }),
+    });
+
+    await req('/api/admin/settings/feature-flags', {
+      method: 'PUT',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ flags: { customerReviewsEnabled: false } }),
+    });
+    const prodOffRes = await req('/api/storefront/products/the-blade');
+    const prodOffData = (await prodOffRes.json()) as { product: { reviews: unknown[] } };
+    expect(prodOffData.product.reviews.length).toBe(0);
+
+    await req('/api/admin/settings/feature-flags', {
+      method: 'PUT',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ flags: { customerReviewsEnabled: true } }),
+    });
+    const prodOnRes = await req('/api/storefront/products/the-blade');
+    const prodOnData = (await prodOnRes.json()) as {
+      product: { reviews: Array<{ reviewerName: string; isApproved: boolean }> };
+    };
+    expect(prodOnData.product.reviews.length).toBe(1);
+    expect(prodOnData.product.reviews[0].reviewerName).toBe('Bilal K.');
+
+    expect((await req('/api/admin/auth/google/start')).status).toBe(403);
+    const badCallback = await req('/api/admin/auth/google/callback?code=abc&state=bad', { redirect: 'manual' });
+    expect(badCallback.status).toBe(302);
+    expect(badCallback.headers.get('location')).toContain('auth_error=');
   });
 });

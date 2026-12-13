@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import { ArrowDown, ArrowUp, Download, Plus, Star, Trash2, Upload } from 'lucide-react';
 import { formatPKR, paisaToPkr, pkrToPaisa, type Category, type Product } from '@ethereal/shared';
-import { adminFetch, API_BASE, getMemorySessionToken } from '../api';
+import { adminFetch, API_BASE, getMemorySessionToken, resolveAdminMediaUrl } from '../api';
 import { MediaPickerModal, type AdminMediaRow } from '../components/MediaPickerModal';
 
 export function ProductsAndCatalog({ mode }: { mode: 'products' | 'categories' | 'inventory' }) {
@@ -95,45 +95,83 @@ export function ProductsAndCatalog({ mode }: { mode: 'products' | 'categories' |
   }, [loadAll]);
 
   const handleExportCsv = async () => {
-    const token = getMemorySessionToken();
-    const res = await fetch(`${API_BASE}/admin/products/export`, {
-      credentials: 'include',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-    const text = await res.text();
-    const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'ethereal-products.csv';
-    a.click();
-    URL.revokeObjectURL(a.href);
+    setErr(null);
+    try {
+      const token = getMemorySessionToken();
+      const res = await fetch(`${API_BASE}/admin/products/export`, {
+        credentials: 'include',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) {
+        throw new Error(`Export failed (${res.status})`);
+      }
+      const text = await res.text();
+      const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'ethereal-products.csv';
+      a.click();
+      URL.revokeObjectURL(a.href);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Unable to export CSV.');
+    }
+  };
+
+  const parseCsvLine = (line: string): string[] => {
+    const out: string[] = [];
+    let current = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          current += '"';
+          i += 1;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === ',' && !inQuotes) {
+        out.push(current.trim());
+        current = '';
+      } else {
+        current += ch;
+      }
+    }
+    out.push(current.trim());
+    return out;
   };
 
   const handleCsvFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setErr(null);
-    const text = await file.text();
-    const lines = text.split(/\r?\n/).filter((l) => l.trim());
-    if (lines.length < 2) {
-      setErr('CSV must contain header row (sku,name,slug,price_pkr,status) and at least 1 product row.');
-      return;
-    }
-    const headers = lines[0].split(',').map((h) => h.trim().replace(/^"|"$/g, '').toLowerCase());
-    const rows = lines.slice(1).map((line) => {
-      const cols = line.split(',').map((c) => c.trim().replace(/^"|"$/g, ''));
-      const obj: Record<string, string> = {};
-      headers.forEach((h, i) => {
-        obj[h] = cols[i] || '';
+    try {
+      const rawText = await file.text();
+      const text = rawText.replace(/^\uFEFF/, '');
+      const lines = text.split(/\r?\n/).filter((l) => l.trim());
+      if (lines.length < 2) {
+        setErr('CSV must contain header row (sku,name,slug,price_pkr,status) and at least 1 product row.');
+        return;
+      }
+      const headers = parseCsvLine(lines[0]).map((h) => h.toLowerCase());
+      const rows = lines.slice(1).map((line) => {
+        const cols = parseCsvLine(line);
+        const obj: Record<string, string> = {};
+        headers.forEach((h, i) => {
+          obj[h] = cols[i] || '';
+        });
+        return obj;
       });
-      return obj;
-    });
-    const res = await adminFetch<{ preview: typeof csvPreview }>('/admin/products/import-preview', {
-      method: 'POST',
-      body: JSON.stringify({ rows }),
-    });
-    setCsvPreview(res.preview);
-    e.target.value = '';
+      const res = await adminFetch<{ preview: typeof csvPreview }>('/admin/products/import-preview', {
+        method: 'POST',
+        body: JSON.stringify({ rows }),
+      });
+      setCsvPreview(res.preview);
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : 'Unable to preview CSV file.');
+    } finally {
+      e.target.value = '';
+    }
   };
 
   const handleCommitCsv = async () => {
@@ -354,7 +392,7 @@ export function ProductsAndCatalog({ mode }: { mode: 'products' | 'categories' |
             Products Catalogue
           </h1>
           <p className="text-xs text-[#A1A1AA]">
-            Manage pieces, sizes/SKUs, R2 photo ordering, CSV import/export, and verified reviews.
+            Manage pieces, sizes/SKUs, Cloudinary photo ordering, CSV import/export, and verified reviews.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -467,7 +505,7 @@ export function ProductsAndCatalog({ mode }: { mode: 'products' | 'categories' |
                     <td className="p-3 flex items-center gap-3">
                       <div className="w-10 h-10 bg-[#18181C] border border-[#27272A] overflow-hidden shrink-0">
                         {p.images[0]?.url && (
-                          <img src={p.images[0].url} alt="" className="w-full h-full object-cover" />
+                          <img src={resolveAdminMediaUrl(p.images[0].url)} alt="" className="w-full h-full object-cover" />
                         )}
                       </div>
                       <div>
@@ -799,7 +837,7 @@ function ProductEditorForm({
         </div>
       </div>
 
-      {/* Product Images Ordering + R2 Media Picker */}
+      {/* Product Images Ordering + Cloudinary Media Picker */}
       <div className="space-y-2 border-t border-[#27272A] pt-4">
         <div className="flex items-center justify-between">
           <span className="text-xs font-semibold text-white">Product Shots (Ordered Front → Back → Detail)</span>
@@ -808,13 +846,13 @@ function ProductEditorForm({
             onClick={() => setPickerOpen(true)}
             className="px-3 py-1.5 border border-[#52525B] text-xs text-white hover:border-white cursor-pointer"
           >
-            + Add Image from R2 Library
+            + Add Image from Media Library
           </button>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           {images.map((img, idx) => (
             <div key={`${img.mediaAssetId}-${idx}`} className="border border-[#27272A] p-2.5 flex gap-3 items-center bg-[#111114]">
-              <img src={img.url} alt="" className="w-14 h-14 object-cover border border-[#27272A]" />
+              <img src={resolveAdminMediaUrl(img.url)} alt="" className="w-14 h-14 object-cover border border-[#27272A]" />
               <div className="flex-1 min-w-0 space-y-1">
                 <select
                   value={img.role}

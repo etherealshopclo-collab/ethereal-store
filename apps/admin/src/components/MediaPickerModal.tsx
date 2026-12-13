@@ -1,11 +1,13 @@
 import { useEffect, useState, type ChangeEvent } from 'react';
 import { RefreshCw, Trash2, Upload, X } from 'lucide-react';
 import type { MediaUsageRef } from '@ethereal/shared';
-import { adminFetch } from '../api';
+import { adminFetch, resolveAdminMediaUrl } from '../api';
 
 export interface AdminMediaRow {
   id: string;
-  r2_key: string;
+  storage_key: string;
+  storage_provider?: 'cloudinary' | 'local' | 'b2_private';
+  cloudinary_public_id?: string | null;
   url: string;
   mime_type: string;
   size_bytes: number;
@@ -17,7 +19,7 @@ export interface AdminMediaRow {
 
 export function MediaPickerModal({
   open,
-  title = 'ETHEREAL R2 Media Library',
+  title = 'ETHEREAL Cloudinary Media Library',
   selectedId,
   onSelect,
   onClose,
@@ -99,7 +101,9 @@ export function MediaPickerModal({
         <div className="p-4 border-b border-[#27272A] flex items-center justify-between gap-4">
           <div>
             <h2 className="text-base font-semibold text-white">{title}</h2>
-            <p className="text-xs text-[#A1A1AA]">Stored in Cloudflare R2 · Metadata indexed in D1</p>
+            <p className="text-xs text-[#A1A1AA]">
+              Public media delivered via Cloudinary · Metadata & usage indexed in D1
+            </p>
           </div>
           <div className="flex items-center gap-3">
             <label className="px-4 py-2 bg-[#EAEAEA] text-[#09090B] text-xs font-semibold uppercase tracking-wider flex items-center gap-2 cursor-pointer hover:bg-white">
@@ -143,7 +147,7 @@ export function MediaPickerModal({
 
         <div className="p-4 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
           {loading ? (
-            <p className="text-xs text-[#A1A1AA] col-span-full py-10 text-center">Loading R2 media library...</p>
+            <p className="text-xs text-[#A1A1AA] col-span-full py-10 text-center">Loading media library...</p>
           ) : (
             assets.map((asset) => {
               const isSelected = selectedId === asset.id;
@@ -162,15 +166,16 @@ export function MediaPickerModal({
                     }}
                     className="block w-full aspect-square bg-[#18181C] overflow-hidden cursor-pointer"
                   >
-                    <img src={asset.url} alt={asset.alt_text || asset.id} className="w-full h-full object-cover" />
+                    <img src={resolveAdminMediaUrl(asset.url)} alt={asset.alt_text || asset.id} className="w-full h-full object-cover" />
                   </button>
                   <div className="p-2.5 space-y-2">
                     <p className="text-[11px] text-white truncate" title={asset.id}>
                       {asset.alt_text || asset.id}
                     </p>
-                    <p className="text-[10px] text-[#71717A] tabular-nums">
-                      {Math.round(asset.size_bytes / 1024)} KB
-                    </p>
+                    <div className="flex items-center justify-between text-[10px] text-[#71717A] tabular-nums">
+                      <span>{Math.max(1, Math.round(asset.size_bytes / 1024))} KB</span>
+                      <span className="uppercase">{asset.storage_provider === 'cloudinary' ? 'Cloudinary' : 'Local'}</span>
+                    </div>
                     <div className="flex items-center justify-between gap-1 pt-1 border-t border-[#27272A]">
                       <label className="text-[10px] text-[#D4D4D8] hover:text-white inline-flex items-center gap-1 cursor-pointer">
                         <RefreshCw className="w-3 h-3" />
@@ -192,6 +197,7 @@ export function MediaPickerModal({
                       <button
                         type="button"
                         onClick={() => void handleDelete(asset.id)}
+                        aria-label={`Delete ${asset.alt_text || asset.id}`}
                         className="text-[10px] text-[#FCA5A5] hover:text-[#EF4444] inline-flex items-center gap-0.5 cursor-pointer"
                       >
                         <Trash2 className="w-3 h-3" />
