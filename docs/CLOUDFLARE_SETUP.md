@@ -4,7 +4,7 @@
 
 ETHEREAL deploys as **one unified environment** inside Cloudflare's free tier (no Cloudflare R2 bindings):
 - **One Worker (`ethereal-api`)**: Backend Hono API + daily scheduled Cron Trigger (`0 19 * * *` UTC = `00:00 Asia/Karachi`).
-- **One D1 Database (`ethereal-db-dev`)**: `4c6e6635-f35b-4b66-919a-b0c0c3587aa0`.
+- **One D1 Database (`ethereal-db-prod`)**: `56a2160b-74b6-45f9-80e3-5cd50df11e0e`.
 - **Two Separate Pages Apps (sharing the same Worker & D1)**:
   - `ethereal-storefront` (`apps/storefront`)
   - `ethereal-admin` (`apps/admin`)
@@ -13,13 +13,11 @@ ETHEREAL deploys as **one unified environment** inside Cloudflare's free tier (n
 
 ## 2. D1 Database Setup & Migration
 
-Confirm in **Cloudflare Dashboard → Storage & Databases → D1** that **`ethereal-db-dev`** has Database ID **`4c6e6635-f35b-4b66-919a-b0c0c3587aa0`**, then apply migrations once remotely:
+Confirm in **Cloudflare Dashboard → Storage & Databases → D1** that **`ethereal-db-prod`** has Database ID **`56a2160b-74b6-45f9-80e3-5cd50df11e0e`**. Check the **Tables** tab first—if empty, apply `apps/api/migrations/0001_initial.sql` and `apps/api/migrations/0002_cloudinary_b2_migration.sql` once (or via CLI):
 
 ```bash
-npx wrangler d1 migrations apply ethereal-db-dev --remote
+npx wrangler d1 migrations apply ethereal-db-prod --remote
 ```
-
-*(Note: Previously planned `ethereal-db-prod` is unused; do not deploy duplicate migrations to it.)*
 
 ---
 
@@ -54,12 +52,14 @@ npx wrangler secret put B2_APPLICATION_KEY
 ## 5. Cloudflare Pages Settings (`.pages.dev` First → Storefront Custom Domain Later)
 
 ### Storefront (`ethereal-storefront`)
-- **Build command**: `npm ci && npm run build --workspace=@ethereal/shared && npm run build --workspace=@ethereal/storefront`
+- **Root directory**: `/` (blank — never `apps/storefront`, because workspace dependencies resolve from root)
+- **Build command**: `bun run --filter=@ethereal/shared build && bun run --filter=@ethereal/storefront build` *(Cloudflare auto-runs `bun install` via `bun.lock`; do not run `npm install`/`npm ci` on top of it)*
 - **Build output directory**: `apps/storefront/dist`
 - **Build Env Var**: `VITE_API_BASE_URL=https://<your-worker>.workers.dev/api`
 
 ### Admin Console (`ethereal-admin`)
-- **Build command**: `npm ci && npm run build --workspace=@ethereal/shared && npm run build --workspace=@ethereal/admin`
+- **Root directory**: `/` (blank)
+- **Build command**: `bun run --filter=@ethereal/shared build && bun run --filter=@ethereal/admin build`
 - **Build output directory**: `apps/admin/dist`
 - **Build Env Vars**:
   - `VITE_API_BASE_URL=https://<your-worker>.workers.dev/api`

@@ -6,19 +6,19 @@
 
 ## Consolidated Single-Environment Architecture
 
-ETHEREAL runs as **one unified environment** using the verified Development resource set (both Storefront and Admin share the same backend API, database, and storage):
+ETHEREAL runs as **one unified Production environment** (both Storefront and Admin share the same backend API, database, and storage):
 
 | Layer | Resource / Identifier | Workspace / Config |
 |---|---|---|
 | **Public Storefront** | React + TypeScript + Vite → **Cloudflare Pages** (`ethereal-storefront`) | `apps/storefront` |
 | **Owner Admin Console** | Separate React + TypeScript + Vite → **Cloudflare Pages** (`ethereal-admin`) | `apps/admin` |
 | **API & Scheduled Cron** | Hono TypeScript Worker → **Cloudflare Workers** (`ethereal-api`) | `apps/api` + `wrangler.toml` |
-| **Structured Database** | **Cloudflare D1**: `ethereal-db-dev` (`4c6e6635-f35b-4b66-919a-b0c0c3587aa0`) | `apps/api/migrations/` |
+| **Structured Database** | **Cloudflare D1**: `ethereal-db-prod` (`56a2160b-74b6-45f9-80e3-5cd50df11e0e`) | `apps/api/migrations/` |
 | **Public Website Media** | **Cloudinary**: `cslaqsdf` (`f_auto,q_auto` CDN transforms, signed uploads/cleanup) | `apps/api/src/services/cloudinary.ts` |
-| **Private Backups & Payment Proofs** | **Backblaze B2**: `ethereal-backups-dev` (`cf812d8b0a9b6fb5a3210f12`, `eu-central-003`) | `apps/api/src/services/b2-s3.ts` |
+| **Private Backups & Payment Proofs** | **Backblaze B2**: `ethereal-backups-prod` (`9fb10d0b0abb6fb5a3210f12`, `eu-central-003`) | `apps/api/src/services/b2-s3.ts` |
 | **Shared Types & Math** | Integer **paisa** arithmetic (`100 paisa = Rs. 1`), Karachi date formatting | `packages/shared` |
 
-> **Storage Policy**: Cloudflare R2 has been **completely removed** from the application, Worker bindings, and `wrangler.toml`. Public website images reside on **Cloudinary**, while private encrypted D1 backups and customer payment proofs reside in **Backblaze B2** (`ethereal-backups-dev`) with version-aware deletion.
+> **Storage Policy**: Cloudflare R2 has been **completely removed** from the application, Worker bindings, and `wrangler.toml`. Public website images reside on **Cloudinary**, while private encrypted D1 backups and customer payment proofs reside in **Backblaze B2** (`ethereal-backups-prod`) with version-aware deletion.
 
 ---
 
@@ -63,7 +63,7 @@ npm run build
 - [`docs/ENVIRONMENT_VARIABLES.md`](./docs/ENVIRONMENT_VARIABLES.md) — Single-environment variable & Worker secret register (zero secret values).
 - [`docs/CLOUDFLARE_SETUP.md`](./docs/CLOUDFLARE_SETUP.md) — Consolidated D1, Worker, Pages, `VITE_API_BASE_URL` routing, and CORS setup.
 - [`docs/CLOUDINARY_SETUP.md`](./docs/CLOUDINARY_SETUP.md) — Cloudinary setup, signed upload/delete, and CDN transforms.
-- [`docs/BACKBLAZE_B2_SETUP.md`](./docs/BACKBLAZE_B2_SETUP.md) — Private B2 bucket (`ethereal-backups-dev`), SigV4 client, and version cleanup.
+- [`docs/BACKBLAZE_B2_SETUP.md`](./docs/BACKBLAZE_B2_SETUP.md) — Private B2 bucket (`ethereal-backups-prod`), SigV4 client, and version cleanup.
 - [`docs/BACKUP_AND_RESTORE_GUIDE.md`](./docs/BACKUP_AND_RESTORE_GUIDE.md) — AES-256-GCM encryption (`SHA-256` key derivation), manifests, and safe restore.
 - [`docs/DATA_RETENTION_POLICY.md`](./docs/DATA_RETENTION_POLICY.md) — Strict 30-day order/PII deletion anchored to `received_at`, holds, and tombstones.
 - [`docs/SECURITY_CHECKLIST.md`](./docs/SECURITY_CHECKLIST.md) — Secret rotation checklist, auth, RBAC, CORS, and upload hardening.

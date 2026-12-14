@@ -122,8 +122,8 @@ beforeAll(async () => {
     BACKUP_RETENTION_DAYS: '7',
     ALLOWED_ORIGINS: 'http://localhost:3000',
     CLOUDINARY_CLOUD_NAME: 'cslaqsdf',
-    B2_BUCKET_NAME: 'ethereal-backups-dev',
-    B2_BUCKET_ID: 'cf812d8b0a9b6fb5a3210f12',
+    B2_BUCKET_NAME: 'ethereal-backups-prod',
+    B2_BUCKET_ID: '9fb10d0b0abb6fb5a3210f12',
     B2_REGION: 'eu-central-003',
     B2_ENDPOINT: 'https://s3.eu-central-003.backblazeb2.com',
     SESSION_SECRET: 'test-session-secret-0123456789abcdef',
@@ -544,7 +544,7 @@ describe('ETHEREAL Platform Regression Suite', () => {
       region: 'eu-central-003',
       keyId: 'testKeyId',
       applicationKey: 'testApplicationKey',
-      canonicalUri: '/ethereal-backups-dev/backups/sample.enc.json',
+      canonicalUri: '/ethereal-backups-prod/backups/sample.enc.json',
       bodyBytes: new TextEncoder().encode('hello'),
       now: new Date('2026-06-01T12:00:00.000Z'),
     });
@@ -560,8 +560,8 @@ describe('ETHEREAL Platform Regression Suite', () => {
     const b2Env: Env = {
       ...env,
       LOCAL_B2_STORE: undefined,
-      B2_BUCKET_NAME: 'ethereal-backups-dev',
-      B2_BUCKET_ID: 'cf812d8b0a9b6fb5a3210f12',
+      B2_BUCKET_NAME: 'ethereal-backups-prod',
+      B2_BUCKET_ID: '9fb10d0b0abb6fb5a3210f12',
       B2_REGION: 'eu-central-003',
       B2_ENDPOINT: 'https://s3.eu-central-003.backblazeb2.com',
       B2_KEY_ID: 'b2-key-id-test',
@@ -571,7 +571,7 @@ describe('ETHEREAL Platform Regression Suite', () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = new URL(typeof input === 'string' ? input : input instanceof Request ? input.url : String(input));
       const method = (init?.method || 'GET').toUpperCase();
-      const prefixPath = '/ethereal-backups-dev';
+      const prefixPath = '/ethereal-backups-prod';
       const rel = url.pathname.startsWith(prefixPath) ? url.pathname.slice(prefixPath.length) : url.pathname;
       const key = decodeURIComponent(rel.replace(/^\/+/, ''));
 
@@ -638,7 +638,7 @@ describe('ETHEREAL Platform Regression Suite', () => {
 
       const report = await getStorageReport(b2Env);
       expect(report.b2Configured).toBe(true);
-      expect(report.b2BucketName).toBe('ethereal-backups-dev');
+      expect(report.b2BucketName).toBe('ethereal-backups-prod');
       expect(report.b2BackupsCount).toBeGreaterThanOrEqual(1);
       expect(report.b2EstimatedBytes).toBeGreaterThan(0);
 

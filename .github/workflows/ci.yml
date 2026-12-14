@@ -17,16 +17,18 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
 
       - name: Install dependencies
-        run: npm ci
+        run: bun install --frozen-lockfile
 
       - name: Typecheck & Lint
-        run: npm run typecheck && npm run lint
+        run: bun run typecheck && bun run lint
 
       - name: Run unit & regression tests
-        run: npm test
+        run: bun run test
 
       - name: Build Storefront, Admin, and API
-        run: npm run build
+        run: bun run build

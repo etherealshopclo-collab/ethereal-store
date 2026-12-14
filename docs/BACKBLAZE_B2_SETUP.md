@@ -10,15 +10,13 @@
 
 | Setting | Verified Configuration |
 |---|---|
-| **Bucket Name (`B2_BUCKET_NAME`)** | `ethereal-backups-dev` |
-| **Bucket ID (`B2_BUCKET_ID`)** | `cf812d8b0a9b6fb5a3210f12` |
+| **Bucket Name (`B2_BUCKET_NAME`)** | `ethereal-backups-prod` |
+| **Bucket ID (`B2_BUCKET_ID`)** | `9fb10d0b0abb6fb5a3210f12` |
 | **Bucket Type** | **Private** (never public) |
 | **Region (`B2_REGION`)** | `eu-central-003` |
 | **S3 Endpoint (`B2_ENDPOINT`)** | `https://s3.eu-central-003.backblazeb2.com` |
 | **Dashboard Server-Side Encryption** | Enabled *(supplemented by app-level AES-256-GCM)* |
 | **File Lifecycle** | `Keep all versions` *(explicitly handled by `deletePrivateObjectAllVersions`)* |
-
-*(Note: `ethereal-backups-prod` is unused under the single-environment consolidation and was left untouched.)*
 
 ---
 
@@ -26,10 +24,10 @@
 
 1. In **Backblaze B2 Console → App Keys**, revoke/delete **all previously shared keys** (never reuse keys pasted into chat history).
 2. Click **Add a New Application Key**:
-   - **Name**: e.g. `ethereal-backups-dev-live`
-   - **Allow access to Bucket**: **`ethereal-backups-dev` ONLY** *(never Master Key, never All Buckets)*
+   - **Name**: e.g. `ethereal-backups-prod-live`
+   - **Allow access to Bucket**: **`ethereal-backups-prod` ONLY** *(never Master Key, never All Buckets)*
    - **Type of Access**: **Read and Write** *(ensuring `listBuckets`, `listFiles`, `readFiles`, `writeFiles`, `deleteFiles`)*
-3. Copy the new `keyID` and `applicationKey` straight into Cloudflare Worker Secrets (`npx wrangler secret put B2_KEY_ID` and `npx wrangler secret put B2_APPLICATION_KEY`).
+3. Copy the new `keyID` and `applicationKey` straight into **Cloudflare Dashboard → `ethereal-api` → Settings → Variables and Secrets** (`Type: Secret`) or via `npx wrangler secret put B2_KEY_ID` and `npx wrangler secret put B2_APPLICATION_KEY`.
 
 ---
 

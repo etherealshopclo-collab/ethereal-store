@@ -21,12 +21,12 @@
 | `CLOUDINARY_CLOUD_NAME` | Plaintext Var | `cslaqsdf` | `wrangler.toml` `[vars]` | Always | Cloudinary account cloud name |
 | `CLOUDINARY_API_KEY` | **SECRET / Key** | Cloudinary API Key | Worker Secret | **Mandatory** | Authenticates server-signed Cloudinary uploads & destroys |
 | `CLOUDINARY_API_SECRET` | **SECRET** | **Rotate first** in Cloudinary Dashboard | Worker Secret | **Mandatory** | SHA-1 upload/destroy signature secret (never in browser!) |
-| `B2_BUCKET_NAME` | Plaintext Var | `ethereal-backups-dev` | `wrangler.toml` `[vars]` | Always | Consolidated private B2 bucket |
-| `B2_BUCKET_ID` | Plaintext Var | `cf812d8b0a9b6fb5a3210f12` | `wrangler.toml` `[vars]` | Always | Backblaze B2 bucket identifier |
+| `B2_BUCKET_NAME` | Plaintext Var | `ethereal-backups-prod` | `wrangler.toml` `[vars]` | Always | Consolidated private B2 bucket |
+| `B2_BUCKET_ID` | Plaintext Var | `9fb10d0b0abb6fb5a3210f12` | `wrangler.toml` `[vars]` | Always | Backblaze B2 bucket identifier |
 | `B2_REGION` | Plaintext Var | `eu-central-003` | `wrangler.toml` `[vars]` | Always | Backblaze B2 S3 region |
 | `B2_ENDPOINT` | Plaintext Var | `https://s3.eu-central-003.backblazeb2.com` | `wrangler.toml` `[vars]` | Always | Backblaze B2 S3 endpoint |
-| `B2_KEY_ID` | **SECRET / Key** | Fresh restricted key ID (`ethereal-backups-dev` only) | Worker Secret | **Mandatory** | AWS SigV4 access key ID |
-| `B2_APPLICATION_KEY` | **SECRET** | **Revoke chat-shared keys first**, create restricted key for `ethereal-backups-dev` | Worker Secret | **Mandatory** | AWS SigV4 secret signing key |
+| `B2_KEY_ID` | **SECRET / Key** | Fresh restricted key ID (`ethereal-backups-prod` only) | Worker Secret | **Mandatory** | AWS SigV4 access key ID |
+| `B2_APPLICATION_KEY` | **SECRET** | **Revoke chat-shared keys first**, create restricted key for `ethereal-backups-prod` | Worker Secret | **Mandatory** | AWS SigV4 secret signing key |
 | `GOOGLE_CLIENT_ID` | Plaintext Var | `179324760838-8lgnfvcj3ndieth09b0t8g1r8u0aeve7.apps.googleusercontent.com` | Worker Vars/Secret | Optional (OAuth) | GCP Project `ethereal-d8f2f` OAuth Client ID |
 | `GOOGLE_CLIENT_SECRET` | **SECRET** | Rotated secret from GCP Console | Worker Secret | If Google Login Enabled | OAuth authorization code exchange secret |
 | `GOOGLE_REDIRECT_URI` | Plaintext Var | `https://<worker>.workers.dev/api/admin/auth/google/callback` | Worker Vars/Secret | If Google Login Enabled | Exact Worker OAuth callback URL |
@@ -48,7 +48,7 @@
 ## 3. Compromised Secrets Requiring Mandatory Rotation Before Live Use
 
 Revoke and replace every credential previously shared in chat before going live:
-- **Backblaze B2 Application Keys** (revoke any keys previously shown in chat; generate ONE fresh key restricted strictly to `ethereal-backups-dev`)
+- **Backblaze B2 Application Keys** (revoke any keys previously shown in chat; generate ONE fresh key restricted strictly to `ethereal-backups-prod`)
 - **Cloudinary API Secret** (regenerate in Cloudinary Dashboard)
 - **Google OAuth Client Secret** (regenerate in GCP `ethereal-d8f2f` before enabling Google Sign-In)
 - **`SESSION_SECRET`**, **`BACKUP_ENCRYPTION_KEY`**, **`OWNER_BOOTSTRAP_SECRET`** (fresh `openssl rand -hex 32` / strong passphrase)

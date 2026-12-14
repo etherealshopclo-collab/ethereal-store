@@ -4,7 +4,7 @@
 
 - Zero API secrets, keys, encryption keys, or tokens are committed in source files, `wrangler.toml`, or documentation.
 - Production frontend bundles (`apps/storefront/dist` and `apps/admin/dist`) scanned and verified `0` matches for `CLOUDINARY_API_SECRET`, `B2_APPLICATION_KEY`, `BACKUP_ENCRYPTION_KEY`, `OWNER_BOOTSTRAP_SECRET`, and `GOOGLE_CLIENT_SECRET`.
-- **Mandatory Pre-Live Owner Action**: Rotate every credential previously pasted in chat history (Cloudinary API Secret, fresh restricted Backblaze B2 key for `ethereal-backups-dev` only, Google OAuth Client Secret if enabling Google Login, plus fresh `SESSION_SECRET`, `BACKUP_ENCRYPTION_KEY`, and `OWNER_BOOTSTRAP_SECRET`).
+- **Mandatory Pre-Live Owner Action**: Rotate every credential previously pasted in chat history (Cloudinary API Secret, fresh restricted Backblaze B2 key for `ethereal-backups-prod` only, Google OAuth Client Secret if enabling Google Login, plus fresh `SESSION_SECRET`, `BACKUP_ENCRYPTION_KEY`, and `OWNER_BOOTSTRAP_SECRET`).
 
 ---
 

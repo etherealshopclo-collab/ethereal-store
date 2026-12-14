@@ -94,7 +94,7 @@ export async function getStorageReport(env: Env): Promise<StorageReport> {
   const cloudinaryConfigured = Boolean(getCloudinaryConfig(env));
 
   const b2Cfg = getB2Config(env);
-  const b2BucketName = b2Cfg?.bucketName || env.B2_BUCKET_NAME || 'ethereal-backups-dev';
+  const b2BucketName = b2Cfg?.bucketName || env.B2_BUCKET_NAME || 'ethereal-backups-prod';
   let b2EstimatedBytes = 0;
   let b2BackupsCount = 0;
   let b2ProofsCount = 0;
@@ -586,7 +586,7 @@ export async function createEncryptedBackup(
       backupId,
       backupType: options.backupType,
       storageProvider: getB2Config(env) ? 'b2' : 'local_parity',
-      bucketName: getB2Config(env)?.bucketName || env.B2_BUCKET_NAME || 'ethereal-backups-dev',
+      bucketName: getB2Config(env)?.bucketName || env.B2_BUCKET_NAME || 'ethereal-backups-prod',
       backupKey,
       createdAt: now,
       expiresAt,

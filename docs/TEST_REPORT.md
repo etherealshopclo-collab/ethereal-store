@@ -37,5 +37,5 @@ Tested against `http://localhost:3000/` and `http://localhost:3000/admin/` runni
 ## 3. Scope Verified Locally vs. Pending Real-Service Deployment Testing
 
 - **Locally Verified (Automated & Live Chromium)**: Typecheck, lint, `17/17` Vitest regression tests, production Vite/TSC builds, `0` leaked secrets in `dist/`, `0` R2 leftovers, Storefront desktop/mobile (`1440×900` & `390×844`) checkout + tracking, and Admin auth/storage/backup UI rendering.
-- **Pending Owner Deployment & Real-Service Testing**: Remote D1 migrations on `ethereal-db-dev`, live signed Cloudinary uploads/replacements/deletes (`cslaqsdf`), live Backblaze B2 encrypted backup/proof uploads & restores (`ethereal-backups-dev`), and deployed HTTPS `.pages.dev` ↔ `.workers.dev` end-to-end verification (detailed in `docs/DEPLOYMENT_GUIDE.md`).
+- **Pending Owner Deployment & Real-Service Testing**: Remote D1 migrations on `ethereal-db-prod`, live signed Cloudinary uploads/replacements/deletes (`cslaqsdf`), live Backblaze B2 encrypted backup/proof uploads & restores (`ethereal-backups-prod`), and deployed HTTPS `.pages.dev` ↔ `.workers.dev` end-to-end verification (detailed in `docs/DEPLOYMENT_GUIDE.md`).
 - **Google OAuth Redirect Flow**: Guarded and disabled until owner sets rotated secret + live Worker/Admin callback URLs after deployment.
