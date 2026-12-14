@@ -1,7 +1,7 @@
 # ETHEREAL — Unified Production Worker Configuration
 # Single shared backend connecting Storefront & Admin to:
 # - Worker: ethereal-api
-# - D1 Database: ethereal-db-prod (56a2160b-74b6-45f9-80e3-5cd50df11e0e)
+# - D1 Database: ethereal-db-prod (4c6e6635-f35b-4b66-919a-b0c0c3587aa0)
 # - Cloudinary: cslaqsdf
 # - Backblaze B2 Private Bucket: ethereal-backups-prod (9fb10d0b0abb6fb5a3210f12)
 
@@ -34,6 +34,6 @@ B2_ENDPOINT = "https://s3.eu-central-003.backblazeb2.com"
 [[d1_databases]]
 binding = "DB"
 database_name = "ethereal-db-prod"
-# Verify in Cloudflare Dashboard -> D1 SQL Database that this UUID matches ethereal-db-prod.
-database_id = "56a2160b-74b6-45f9-80e3-5cd50df11e0e"
+# Verified in Cloudflare Dashboard -> D1 SQL Database
+database_id = "4c6e6635-f35b-4b66-919a-b0c0c3587aa0"
 migrations_dir = "apps/api/migrations"

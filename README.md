@@ -13,7 +13,7 @@ ETHEREAL runs as **one unified Production environment** (both Storefront and Adm
 | **Public Storefront** | React + TypeScript + Vite → **Cloudflare Pages** (`ethereal-storefront`) | `apps/storefront` |
 | **Owner Admin Console** | Separate React + TypeScript + Vite → **Cloudflare Pages** (`ethereal-admin`) | `apps/admin` |
 | **API & Scheduled Cron** | Hono TypeScript Worker → **Cloudflare Workers** (`ethereal-api`) | `apps/api` + `wrangler.toml` |
-| **Structured Database** | **Cloudflare D1**: `ethereal-db-prod` (`56a2160b-74b6-45f9-80e3-5cd50df11e0e`) | `apps/api/migrations/` |
+| **Structured Database** | **Cloudflare D1**: `ethereal-db-prod` (`4c6e6635-f35b-4b66-919a-b0c0c3587aa0`) | `apps/api/migrations/` |
 | **Public Website Media** | **Cloudinary**: `cslaqsdf` (`f_auto,q_auto` CDN transforms, signed uploads/cleanup) | `apps/api/src/services/cloudinary.ts` |
 | **Private Backups & Payment Proofs** | **Backblaze B2**: `ethereal-backups-prod` (`9fb10d0b0abb6fb5a3210f12`, `eu-central-003`) | `apps/api/src/services/b2-s3.ts` |
 | **Shared Types & Math** | Integer **paisa** arithmetic (`100 paisa = Rs. 1`), Karachi date formatting | `packages/shared` |

@@ -13,7 +13,7 @@ ETHEREAL runs as **one unified Production environment** across all configs, code
 - **Admin Console (Cloudflare Pages)**: `ethereal-admin` (`apps/admin`)
 - **API Worker & Daily Cron (Cloudflare Workers)**: `ethereal-api` (`apps/api`, `wrangler.toml`)
   - Runs with `APP_ENV = "production"` on Cloudflare Workers so fail-closed security guards (`SESSION_SECRET`, `BACKUP_ENCRYPTION_KEY`, mandatory B2/Cloudinary creds, strict `ALLOWED_ORIGINS`) remain enforced.
-- **Database (Cloudflare D1)**: `ethereal-db-prod` (`56a2160b-74b6-45f9-80e3-5cd50df11e0e` — verify UUID match in Cloudflare D1 Dashboard before migrating)
+- **Database (Cloudflare D1)**: `ethereal-db-prod` (`4c6e6635-f35b-4b66-919a-b0c0c3587aa0`)
 - **Public Website Media (Cloudinary)**: `CLOUDINARY_CLOUD_NAME=cslaqsdf` (server-signed uploads/deletes, `f_auto,q_auto` CDN URLs)
 - **Private Encrypted Backups & Payment Proofs (Backblaze B2)**:
   - Bucket: `ethereal-backups-prod`
@@ -40,5 +40,5 @@ ETHEREAL runs as **one unified Production environment** across all configs, code
    - `SESSION_SECRET` (`openssl rand -hex 32`)
    - `BACKUP_ENCRYPTION_KEY` (`openssl rand -hex 32` — **store cold offline copy safely!**)
    - `OWNER_BOOTSTRAP_SECRET` (strong one-time setup passphrase)
-2. **Verify D1 UUID**: Confirm `ethereal-db-prod` matches `56a2160b-74b6-45f9-80e3-5cd50df11e0e` in Cloudflare Dashboard.
+2. **Verify D1 UUID**: Confirm `ethereal-db-prod` matches `4c6e6635-f35b-4b66-919a-b0c0c3587aa0` in Cloudflare Dashboard.
 3. **Follow `docs/DEPLOYMENT_GUIDE.md`** in order (Migrate D1 → Deploy Worker `ethereal-api` → Enter 7 Secrets → Deploy Storefront & Admin Pages → Lock `ALLOWED_ORIGINS` & `ADMIN_APP_URL` → Initialize Owner + Enable 2FA → Test live Cloudinary, B2, Orders, and Backups).

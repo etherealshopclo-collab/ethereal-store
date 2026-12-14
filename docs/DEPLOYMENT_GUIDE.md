@@ -12,7 +12,7 @@
    - **Cryptographic Secrets**: Generate fresh 64-char hex keys via `openssl rand -hex 32` for `SESSION_SECRET` and `BACKUP_ENCRYPTION_KEY` (keep an offline backup of `BACKUP_ENCRYPTION_KEY` in a password manager!), plus a strong private passphrase for `OWNER_BOOTSTRAP_SECRET`.
    - *(Optional later)*: Rotate Google OAuth Client Secret in GCP `ethereal-d8f2f`.
 2. **Verify D1 UUID in Cloudflare Dashboard**:
-   - Open **Cloudflare Dashboard → Storage & Databases → D1** and confirm `ethereal-db-prod` has Database ID **`56a2160b-74b6-45f9-80e3-5cd50df11e0e`**.
+   - Open **Cloudflare Dashboard → Storage & Databases → D1** and confirm `ethereal-db-prod` has Database ID **`4c6e6635-f35b-4b66-919a-b0c0c3587aa0`**.
 
 ---
 

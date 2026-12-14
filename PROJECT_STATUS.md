@@ -39,5 +39,5 @@
 ## Remaining Owner Actions (Never Performed Automatically)
 
 1. **Rotate Credentials Privately** (Cloudinary API Secret, Backblaze B2 key restricted to `ethereal-backups-prod`, `SESSION_SECRET`, `BACKUP_ENCRYPTION_KEY`, `OWNER_BOOTSTRAP_SECRET`).
-2. **Verify D1 ID (`56a2160b-74b6-45f9-80e3-5cd50df11e0e`)** matches `ethereal-db-prod` in Cloudflare Dashboard.
+2. **Verify D1 ID (`4c6e6635-f35b-4b66-919a-b0c0c3587aa0`)** matches `ethereal-db-prod` in Cloudflare Dashboard.
 3. **Execute `docs/DEPLOYMENT_GUIDE.md` & Real-Service Verification**.
