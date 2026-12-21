@@ -106,7 +106,7 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
           scrollCueText={section.scrollCueText || 'SCROLL TO UNSHEATHE'}
           katanaFlash={section.katanaFlash ?? section.katanaFlashEnabled ?? true}
           screenShake={section.screenShake ?? section.screenShakeEnabled ?? true}
-          sparkCount={section.sparkCount ?? 52}
+          sparkCount={section.sparkCount ?? 220}
           splitDistanceVw={section.splitDistanceVw ?? 65}
           eyebrow={section.eyebrow || ''}
           title={section.heading || ''}

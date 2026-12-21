@@ -24,31 +24,46 @@ import { SEED_MEDIA_SPECS } from './seed-assets.js';
 export function createApiApp() {
   const app = new Hono<{ Bindings: Env }>();
 
-  app.use('*', async (c, next) => {
-    const allowed = (c.env.ALLOWED_ORIGINS || 'http://localhost:3000')
+  const resolveAllowedOrigin = (env: Env, origin: string | undefined): string => {
+    const allowed = (env.ALLOWED_ORIGINS || 'http://localhost:3000')
       .split(',')
       .map((s) => s.trim().replace(/\/$/, ''))
       .filter(Boolean);
-    const isProd = c.env.APP_ENV === 'production';
+    const isProd = env.APP_ENV === 'production';
 
+    if (!origin) return allowed[0] || '';
+    const normalized = origin.trim().replace(/\/$/, '');
+    if (allowed.includes(normalized)) {
+      return origin;
+    }
+    // Only allow AI Studio dev preview origins in non-production environments
+    if (!isProd && (normalized.endsWith('.run.app') || normalized.startsWith('http://localhost:') || normalized.startsWith('http://127.0.0.1:'))) {
+      return origin;
+    }
+    return '';
+  };
+
+  app.use('*', async (c, next) => {
     const corsMiddleware = cors({
-      origin: (origin) => {
-        if (!origin) return allowed[0] || '';
-        const normalized = origin.trim().replace(/\/$/, '');
-        if (allowed.includes(normalized)) {
-          return origin;
-        }
-        // Only allow AI Studio dev preview origins in non-production environments
-        if (!isProd && (normalized.endsWith('.run.app') || normalized.startsWith('http://localhost:') || normalized.startsWith('http://127.0.0.1:'))) {
-          return origin;
-        }
-        return '';
-      },
+      origin: (origin) => resolveAllowedOrigin(c.env, origin),
       allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
       allowHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Idempotency-Key'],
       credentials: true,
     });
     return corsMiddleware(c, next);
+  });
+
+  app.onError((err, c) => {
+    console.error('[ethereal-api] Unhandled error:', err);
+    const originHeader = resolveAllowedOrigin(c.env, c.req.header('Origin'));
+    if (originHeader) {
+      c.header('Access-Control-Allow-Origin', originHeader);
+      c.header('Access-Control-Allow-Credentials', 'true');
+      c.header('Vary', 'Origin');
+    }
+    const isProd = c.env.APP_ENV === 'production';
+    const message = isProd ? 'Internal server error.' : err.message || 'Internal server error.';
+    return c.json({ error: message }, 500);
   });
 
   app.use('*', async (c, next) => {

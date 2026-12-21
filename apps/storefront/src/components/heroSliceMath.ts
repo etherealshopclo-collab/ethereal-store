@@ -313,3 +313,122 @@ export const MONOCHROME_ASH_PALETTE = [
   'rgba(161, 161, 170, 0.72)',
   'rgba(113, 113, 122, 0.62)',
 ] as const;
+
+export const DEFAULT_SPARK_COUNT = 220;
+export const LEGACY_SPARK_COUNT = 52;
+export const MAX_SPARK_COUNT = 400;
+export const MOBILE_SPARK_CAP = 136;
+
+export const MONOCHROME_PARTICLE_COLORS = [
+  '#ffffff',
+  '#f4f4f5',
+  '#d4d4d8',
+  '#a1a1aa',
+  '#71717a',
+] as const;
+
+export type BurstParticleShape = 'streak' | 'shard' | 'diamond' | 'dust' | 'ember';
+
+export function resolveEffectiveSparkCount(
+  rawSparkCount: number | undefined,
+  isMobile: boolean
+): number {
+  let base: number;
+  if (rawSparkCount === undefined || rawSparkCount === null || !Number.isFinite(rawSparkCount)) {
+    base = DEFAULT_SPARK_COUNT;
+  } else if (rawSparkCount === LEGACY_SPARK_COUNT) {
+    // Backward-compatible upgrade for saved site bundles still holding the old 52 default
+    base = DEFAULT_SPARK_COUNT;
+  } else {
+    base = Math.max(0, Math.min(MAX_SPARK_COUNT, Math.round(rawSparkCount)));
+  }
+
+  if (base === 0) return 0;
+  if (!isMobile) return base;
+  return Math.min(MOBILE_SPARK_CAP, Math.round(base * 0.6));
+}
+
+export function pickBurstParticleShape(rand: number): BurstParticleShape {
+  const r = clamp01(rand);
+  if (r < 0.22) return 'streak';
+  if (r < 0.5) return 'shard';
+  if (r < 0.65) return 'diamond';
+  if (r < 0.9) return 'dust';
+  return 'ember';
+}
+
+export interface PinnedScrollMetrics {
+  progress: number;
+  scrolledPx: number;
+  totalScrollable: number;
+}
+
+export function computePinnedScrollMetrics(
+  stageTop: number,
+  stageHeight: number,
+  pinnedTop: number,
+  stickyHeight: number
+): PinnedScrollMetrics {
+  const effectiveStickyHeight = Math.max(1, stickyHeight);
+  const totalScrollable = Math.max(1, stageHeight - effectiveStickyHeight);
+  const scrolledPx = Math.max(0, pinnedTop - stageTop);
+  return {
+    progress: clamp01(scrolledPx / totalScrollable),
+    scrolledPx,
+    totalScrollable,
+  };
+}
+
+export interface InstantHeroFrame {
+  cueOpacity: number;
+  sliced: boolean;
+  shouldTriggerSlash: boolean;
+  shouldRearmSlash: boolean;
+  seamOpacity: number;
+  splitProgress: number;
+  splitEased: number;
+  logoOpacity: number;
+  revealProgress: number;
+}
+
+export function computeInstantHeroFrame(
+  progress: number,
+  scrolledPx = 0
+): InstantHeroFrame {
+  const p = clamp01(progress);
+  const cueOpacity = clamp01(1 - p * 25);
+  const sliced = p >= 0.006 || scrolledPx >= 8;
+  const shouldTriggerSlash = p >= 0.008 || scrolledPx >= 10;
+  const shouldRearmSlash = p <= 0.002 && scrolledPx <= 2;
+
+  let seamOpacity = 0;
+  if (p >= 0.006 && p <= 0.16) {
+    seamOpacity =
+      p < 0.028
+        ? (p - 0.006) / 0.022
+        : Math.max(0, 1 - (p - 0.028) / 0.132);
+  }
+
+  const splitProgress = clamp01((p - 0.015) / 0.765);
+  const splitEased =
+    splitProgress < 0.5
+      ? 2 * splitProgress * splitProgress
+      : 1 - Math.pow(-2 * splitProgress + 2, 2) / 2;
+  const logoOpacity =
+    splitProgress >= 1 ? 0 : clamp01(1 - Math.max(0, (splitProgress - 0.55) / 0.45));
+
+  const revealProgress = clamp01((p - 0.16) / 0.52);
+
+  return {
+    cueOpacity,
+    sliced,
+    shouldTriggerSlash,
+    shouldRearmSlash,
+    seamOpacity,
+    splitProgress,
+    splitEased,
+    logoOpacity,
+    revealProgress,
+  };
+}
+

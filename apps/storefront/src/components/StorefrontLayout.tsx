@@ -131,6 +131,8 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
 
       {/* Top Navigation Bar matching all 4 reference images */}
       <header
+        data-storefront-header="true"
+        data-header-sticky={bundle.header.sticky ? 'true' : 'false'}
         style={{
           backgroundColor: bundle.theme.bgHeader,
           borderColor: bundle.theme.borderSubtle,

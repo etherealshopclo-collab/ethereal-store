@@ -166,7 +166,10 @@ export function App() {
       } else {
         setUser(null);
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && err.message) {
+        setAuthError(err.message);
+      }
       setAuthStatus({
         needsOwnerSetup: false,
         requiresBootstrapSecret: false,

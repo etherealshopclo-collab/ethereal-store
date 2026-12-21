@@ -41,8 +41,8 @@
 
 .hero-sticky {
   position: sticky;
-  top: 0;
-  height: 100vh;
+  top: var(--hero-pinned-top, 65px);
+  height: calc(100dvh - var(--hero-pinned-top, 65px));
   width: 100%;
   overflow: hidden;
   display: flex;
@@ -290,7 +290,7 @@
 
 .scroll-cue {
   position: absolute;
-  bottom: 92px;
+  bottom: clamp(28px, 5vh, 52px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 16;
@@ -303,7 +303,6 @@
   text-transform: uppercase;
   color: #a1a1aa;
   pointer-events: none;
-  transition: opacity 0.25s ease;
 }
 
 .scroll-cue-line {

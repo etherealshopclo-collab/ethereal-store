@@ -333,7 +333,7 @@ export const DEFAULT_PAGES: StorefrontPage[] = [
         katanaEnabled: true,
         katanaFlash: true,
         screenShake: true,
-        sparkCount: 52,
+        sparkCount: 220,
         splitDistanceVw: 65,
         revealBackgroundImageUrl: '',
         revealBackgroundMobileImageUrl: '',

@@ -92,21 +92,26 @@ export function DashboardAndAnalytics({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="date"
-            aria-label="From date"
-            value={dateFrom}
-            onChange={(e) => setDateFrom(e.target.value)}
-            className="h-9 px-2.5 bg-[#050505] border border-[#27272A] text-xs text-white"
-          />
-          <span className="text-xs text-[#71717A]">to</span>
-          <input
-            type="date"
-            aria-label="To date"
-            value={dateTo}
-            onChange={(e) => setDateTo(e.target.value)}
-            className="h-9 px-2.5 bg-[#050505] border border-[#27272A] text-xs text-white"
-          />
+          <label className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-[#A1A1AA]">
+            <span>From</span>
+            <input
+              type="date"
+              aria-label="From date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              className="h-9 min-w-[138px] px-2.5 bg-[#050505] border border-[#27272A] text-xs text-white [color-scheme:dark]"
+            />
+          </label>
+          <label className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-[#A1A1AA]">
+            <span>To</span>
+            <input
+              type="date"
+              aria-label="To date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              className="h-9 min-w-[138px] px-2.5 bg-[#050505] border border-[#27272A] text-xs text-white [color-scheme:dark]"
+            />
+          </label>
           {(dateFrom || dateTo) && (
             <button
               type="button"

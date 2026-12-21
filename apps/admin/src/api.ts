@@ -49,11 +49,20 @@ export async function adminFetch<T = unknown>(
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers,
-    credentials: 'include',
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...options,
+      headers,
+      credentials: 'include',
+    });
+  } catch {
+    throw new ApiError(
+      `Cannot reach the API server (${API_BASE}). Check that the API Worker is deployed and ALLOWED_ORIGINS includes ${typeof window !== 'undefined' ? window.location.origin : 'this admin origin'}.`,
+      0,
+      'NETWORK_ERROR'
+    );
+  }
 
   const text = await res.text();
   let parsed: Record<string, unknown> = {};

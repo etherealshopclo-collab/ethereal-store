@@ -341,7 +341,7 @@ export function VisualBuilderAndDesign({
             heroLogoMaxWidthDesktop: 860,
             heroLogoMaxWidthMobile: 340,
             heroLogoOffsetY: 0,
-            sparkCount: 52,
+            sparkCount: 220,
             splitDistanceVw: 65,
             revealBackgroundImageUrl: '',
             revealBackgroundMobileImageUrl: '',
@@ -2045,14 +2045,14 @@ export function VisualBuilderAndDesign({
                           <div>
                             <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] mb-1">
                               <span>Spark Count</span>
-                              <span className="font-mono text-white">{activeSection.sparkCount ?? 52}</span>
+                              <span className="font-mono text-white">{activeSection.sparkCount ?? 220}</span>
                             </div>
                             <input
                               type="range"
                               min={0}
-                              max={120}
-                              step={2}
-                              value={activeSection.sparkCount ?? 52}
+                              max={400}
+                              step={4}
+                              value={activeSection.sparkCount ?? 220}
                               onChange={(e) =>
                                 updateSection(activePage.id, activeSection.id, (s) => ({
                                   ...s,

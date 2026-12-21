@@ -1,14 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
   BOTTOM_HALF_CLIP_POLYGON,
+  DEFAULT_SPARK_COUNT,
+  MOBILE_SPARK_CAP,
   TOP_HALF_CLIP_POLYGON,
   clampOverlayOpacity,
   computeHeroScrollProgress,
   computeHeroTimeline,
+  computeInstantHeroFrame,
+  computePinnedScrollMetrics,
   getParticleBudget,
   getSeamAngleDeg,
   getSeamPointAt,
   optimizeCloudinaryUrl,
+  pickBurstParticleShape,
+  resolveEffectiveSparkCount,
 } from '../heroSliceMath';
 
 describe('heroSliceMath', () => {
@@ -143,5 +149,58 @@ describe('heroSliceMath', () => {
     );
     expect(optimizeCloudinaryUrl(opt, 1600)).toBe(opt);
     expect(optimizeCloudinaryUrl('/api/media/object/hero.svg')).toBe('/api/media/object/hero.svg');
+  });
+
+  it('resolves sparkCount defaults, legacy 52 upgrade, zero opt-out, and mobile cap cleanly', () => {
+    expect(resolveEffectiveSparkCount(undefined, false)).toBe(DEFAULT_SPARK_COUNT);
+    expect(resolveEffectiveSparkCount(52, false)).toBe(DEFAULT_SPARK_COUNT);
+    expect(resolveEffectiveSparkCount(220, true)).toBeLessThanOrEqual(MOBILE_SPARK_CAP);
+    expect(resolveEffectiveSparkCount(220, true)).toBeGreaterThanOrEqual(120);
+    expect(resolveEffectiveSparkCount(400, false)).toBe(400);
+    expect(resolveEffectiveSparkCount(600, false)).toBe(400);
+    expect(resolveEffectiveSparkCount(0, false)).toBe(0);
+    expect(resolveEffectiveSparkCount(0, true)).toBe(0);
+  });
+
+  it('distributes chaotic burst particles across all 5 distinct monochrome shapes', () => {
+    expect(pickBurstParticleShape(0.05)).toBe('streak');
+    expect(pickBurstParticleShape(0.3)).toBe('shard');
+    expect(pickBurstParticleShape(0.55)).toBe('diamond');
+    expect(pickBurstParticleShape(0.75)).toBe('dust');
+    expect(pickBurstParticleShape(0.95)).toBe('ember');
+  });
+
+  it('computes instant pinned scroll metrics and triggers slash immediately on first scroll', () => {
+    // At scrollY = 0 with sticky header = 65px, stage.top = 65px -> 0px traveled, p = 0
+    const rest = computePinnedScrollMetrics(65, 2160, 65, 835);
+    expect(rest.scrolledPx).toBe(0);
+    expect(rest.progress).toBe(0);
+    const restFrame = computeInstantHeroFrame(rest.progress, rest.scrolledPx);
+    expect(restFrame.cueOpacity).toBe(1);
+    expect(restFrame.sliced).toBe(false);
+    expect(restFrame.shouldTriggerSlash).toBe(false);
+    expect(restFrame.shouldRearmSlash).toBe(true);
+    expect(restFrame.seamOpacity).toBe(0);
+
+    // At 10px scrolled down (stage.top = 55px) -> slash triggers immediately
+    const early = computePinnedScrollMetrics(55, 2160, 65, 835);
+    const earlyFrame = computeInstantHeroFrame(early.progress, early.scrolledPx);
+    expect(early.scrolledPx).toBe(10);
+    expect(earlyFrame.sliced).toBe(true);
+    expect(earlyFrame.shouldTriggerSlash).toBe(true);
+    expect(earlyFrame.seamOpacity).toBeGreaterThan(0);
+    expect(earlyFrame.cueOpacity).toBeLessThan(1);
+
+    // Split starts early (p = 0.05) and reveal progresses smoothly (p = 0.16 -> 0.68)
+    const splitting = computeInstantHeroFrame(0.25, 331);
+    expect(splitting.splitProgress).toBeGreaterThan(0.25);
+    expect(splitting.revealProgress).toBeGreaterThan(0.1);
+    expect(splitting.cueOpacity).toBe(0);
+
+    // Fully revealed at p = 0.85
+    const endFrame = computeInstantHeroFrame(0.85, 1126);
+    expect(endFrame.splitProgress).toBe(1);
+    expect(endFrame.logoOpacity).toBe(0);
+    expect(endFrame.revealProgress).toBe(1);
   });
 });
