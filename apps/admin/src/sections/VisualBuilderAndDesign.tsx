@@ -328,21 +328,47 @@ export function VisualBuilderAndDesign({
       ...(type === 'hero'
         ? {
             sliceAnimationEnabled: true,
+            katanaEnabled: true,
             frontMediaMode: 'image' as const,
             frontImageUrl: '',
-            frontImageAlt: 'ETHEREAL emblem',
+            frontImageAlt: 'ETHEREAL',
+            heroLogoImageUrl: '',
+            heroLogoAlt: 'ETHEREAL',
             frontText: 'ETHEREAL',
-            frontLogoMaxWidthDesktop: 760,
-            frontLogoMaxWidthMobile: 300,
+            frontLogoMaxWidthDesktop: 860,
+            frontLogoMaxWidthMobile: 340,
             frontLogoOffsetY: 0,
+            heroLogoMaxWidthDesktop: 860,
+            heroLogoMaxWidthMobile: 340,
+            heroLogoOffsetY: 0,
+            sparkCount: 52,
+            splitDistanceVw: 65,
             revealBackgroundImageUrl: '',
             revealBackgroundMobileImageUrl: '',
             revealOverlayOpacity: 0.62,
+            revealBackgroundBlurPx: 0,
+            revealBackgroundParallax: true,
             scrollCueText: 'SCROLL TO UNSHEATHE',
             katanaFlashEnabled: true,
+            katanaFlash: true,
             screenShakeEnabled: true,
+            screenShake: true,
             dustIntensity: 'medium' as const,
             ambientAshEnabled: true,
+            ashEnabled: true,
+            ashCount: 78,
+            ashSpeed: 1.0,
+            ashWind: 0.35,
+            ashOpacity: 0.72,
+            marqueeEnabled: true,
+            marqueeSpeedSeconds: 28,
+            marqueeItems: [
+              '240 GSM HEAVYWEIGHT COTTON',
+              'NATIONWIDE PAKISTAN SHIPPING',
+              'CASH ON DELIVERY, JAZZCASH & EASYPAISA',
+              'LIMITED ARCHIVE DROPS',
+              'DISPATCHED FROM KARACHI',
+            ],
           }
         : {}),
     };
@@ -1573,25 +1599,29 @@ export function VisualBuilderAndDesign({
                     </div>
                   </div>
 
-                  {/* Scroll-Driven Slice, Split & Dust Hero Controls */}
+                  {/* Scroll-Driven Katana Split, Falling Ash & Marquee Hero Controls */}
                   {activeSection.type === 'hero' && (
                     <div className="border border-[#3F3F46] bg-[#111114] p-3.5 space-y-3">
                       <div className="flex items-center justify-between gap-2">
                         <div>
                           <p className="text-[11px] font-semibold uppercase tracking-wider text-white">
-                            Slice, Split &amp; Dust Hero
+                            Katana Split Intro, Ash &amp; Marquee
                           </p>
                           <p className="text-[10px] text-[#71717A]">
-                            Scroll-driven katana slash, split halves, ash dust &amp; reveal.
+                            Pinned 240vh slash reveal, sparks, falling ash &amp; ticker strip.
                           </p>
                         </div>
                         <label className="flex items-center gap-1.5 text-[11px] text-[#EAEAEA] cursor-pointer shrink-0">
                           <input
                             type="checkbox"
-                            checked={activeSection.sliceAnimationEnabled !== false}
+                            checked={
+                              (activeSection.katanaEnabled ?? activeSection.sliceAnimationEnabled) !==
+                              false
+                            }
                             onChange={(e) =>
                               updateSection(activePage.id, activeSection.id, (s) => ({
                                 ...s,
+                                katanaEnabled: e.target.checked,
                                 sliceAnimationEnabled: e.target.checked,
                               }))
                             }
@@ -1616,7 +1646,7 @@ export function VisualBuilderAndDesign({
                               : 'border-[#27272A] bg-[#050505] text-[#A1A1AA] hover:text-white'
                           }`}
                         >
-                          Front Image
+                          Front Logo / Image
                         </button>
                         <button
                           type="button"
@@ -1640,14 +1670,14 @@ export function VisualBuilderAndDesign({
                       {(activeSection.frontMediaMode || 'image') === 'image' ? (
                         <div className="space-y-2">
                           <p className="text-[10px] uppercase tracking-wider text-[#A1A1AA]">
-                            Hero Sliced Logo / Front Graphic
+                            Hero Sliced Logo / Front Picture
                           </p>
                           <div className="flex items-center gap-2">
                             <button
                               type="button"
                               onClick={() =>
                                 setMediaTarget({
-                                  label: 'Hero Sliced Logo / Front Graphic (Cloudinary)',
+                                  label: 'Hero Sliced Logo / Front Picture (Cloudinary)',
                                   selectedId: activeSection.foregroundMediaId,
                                   onSelect: (id) =>
                                     updateSection(activePage.id, activeSection.id, (s) => ({
@@ -1658,8 +1688,10 @@ export function VisualBuilderAndDesign({
                                     updateSection(activePage.id, activeSection.id, (s) => ({
                                       ...s,
                                       foregroundMediaId: asset.id,
+                                      heroLogoImageUrl: asset.url,
                                       frontImageUrl: asset.url,
-                                      frontImageAlt: s.frontImageAlt || asset.alt_text || 'ETHEREAL emblem',
+                                      heroLogoAlt: s.heroLogoAlt || asset.alt_text || 'ETHEREAL',
+                                      frontImageAlt: s.frontImageAlt || asset.alt_text || 'ETHEREAL',
                                     })),
                                 })
                               }
@@ -1667,7 +1699,7 @@ export function VisualBuilderAndDesign({
                             >
                               <Upload className="w-3 h-3 shrink-0" />
                               <span className="truncate">
-                                {activeSection.frontImageUrl
+                                {activeSection.heroLogoImageUrl || activeSection.frontImageUrl
                                   ? 'Replace Hero Sliced Logo'
                                   : 'Choose Sliced Logo (Cloudinary)'}
                               </span>
@@ -1677,24 +1709,27 @@ export function VisualBuilderAndDesign({
                               onClick={() =>
                                 updateSection(activePage.id, activeSection.id, (s) => ({
                                   ...s,
-                                  foregroundMediaId: 'media-logo-star',
+                                  foregroundMediaId: null,
+                                  heroLogoImageUrl: '',
                                   frontImageUrl: '',
-                                  frontImageAlt: 'ETHEREAL emblem',
+                                  heroLogoAlt: 'ETHEREAL',
+                                  frontImageAlt: 'ETHEREAL',
                                 }))
                               }
                               className="h-8 px-2 border border-[#27272A] text-[10px] text-[#A1A1AA] hover:text-white cursor-pointer whitespace-nowrap"
-                              title="Use Default Brand Logo / Reset"
+                              title="Reset to Default ETHEREAL SVG"
                             >
-                              Reset
+                              Reset SVG
                             </button>
                           </div>
                           <input
                             type="text"
-                            placeholder="Front image URL (optional override, Cloudinary auto-optimized)"
-                            value={activeSection.frontImageUrl || ''}
+                            placeholder="Hero logo URL (blank uses default ETHEREAL SVG wordmark)"
+                            value={activeSection.heroLogoImageUrl ?? activeSection.frontImageUrl ?? ''}
                             onChange={(e) =>
                               updateSection(activePage.id, activeSection.id, (s) => ({
                                 ...s,
+                                heroLogoImageUrl: e.target.value,
                                 frontImageUrl: e.target.value,
                               }))
                             }
@@ -1702,11 +1737,12 @@ export function VisualBuilderAndDesign({
                           />
                           <input
                             type="text"
-                            placeholder="Front image alt text"
-                            value={activeSection.frontImageAlt || ''}
+                            placeholder="Hero logo alt text"
+                            value={activeSection.heroLogoAlt ?? activeSection.frontImageAlt ?? 'ETHEREAL'}
                             onChange={(e) =>
                               updateSection(activePage.id, activeSection.id, (s) => ({
                                 ...s,
+                                heroLogoAlt: e.target.value,
                                 frontImageAlt: e.target.value,
                               }))
                             }
@@ -1743,21 +1779,30 @@ export function VisualBuilderAndDesign({
                             <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] mb-1">
                               <span>Desktop Max Width</span>
                               <span className="font-mono text-white">
-                                {activeSection.frontLogoMaxWidthDesktop ?? 760}px
+                                {activeSection.heroLogoMaxWidthDesktop ??
+                                  activeSection.frontLogoMaxWidthDesktop ??
+                                  860}
+                                px
                               </span>
                             </div>
                             <input
                               type="range"
                               min={280}
-                              max={960}
+                              max={1100}
                               step={10}
-                              value={activeSection.frontLogoMaxWidthDesktop ?? 760}
-                              onChange={(e) =>
+                              value={
+                                activeSection.heroLogoMaxWidthDesktop ??
+                                activeSection.frontLogoMaxWidthDesktop ??
+                                860
+                              }
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
                                 updateSection(activePage.id, activeSection.id, (s) => ({
                                   ...s,
-                                  frontLogoMaxWidthDesktop: Number(e.target.value),
-                                }))
-                              }
+                                  heroLogoMaxWidthDesktop: val,
+                                  frontLogoMaxWidthDesktop: val,
+                                }));
+                              }}
                               className="w-full accent-white cursor-pointer"
                             />
                           </div>
@@ -1765,21 +1810,30 @@ export function VisualBuilderAndDesign({
                             <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] mb-1">
                               <span>Mobile Max Width</span>
                               <span className="font-mono text-white">
-                                {activeSection.frontLogoMaxWidthMobile ?? 300}px
+                                {activeSection.heroLogoMaxWidthMobile ??
+                                  activeSection.frontLogoMaxWidthMobile ??
+                                  340}
+                                px
                               </span>
                             </div>
                             <input
                               type="range"
                               min={180}
-                              max={400}
+                              max={420}
                               step={5}
-                              value={activeSection.frontLogoMaxWidthMobile ?? 300}
-                              onChange={(e) =>
+                              value={
+                                activeSection.heroLogoMaxWidthMobile ??
+                                activeSection.frontLogoMaxWidthMobile ??
+                                340
+                              }
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
                                 updateSection(activePage.id, activeSection.id, (s) => ({
                                   ...s,
-                                  frontLogoMaxWidthMobile: Number(e.target.value),
-                                }))
-                              }
+                                  heroLogoMaxWidthMobile: val,
+                                  frontLogoMaxWidthMobile: val,
+                                }));
+                              }}
                               className="w-full accent-white cursor-pointer"
                             />
                           </div>
@@ -1788,7 +1842,7 @@ export function VisualBuilderAndDesign({
                           <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] mb-1">
                             <span>Logo Vertical Offset Y</span>
                             <span className="font-mono text-white">
-                              {activeSection.frontLogoOffsetY ?? 0}px
+                              {activeSection.heroLogoOffsetY ?? activeSection.frontLogoOffsetY ?? 0}px
                             </span>
                           </div>
                           <input
@@ -1796,13 +1850,15 @@ export function VisualBuilderAndDesign({
                             min={-120}
                             max={120}
                             step={2}
-                            value={activeSection.frontLogoOffsetY ?? 0}
-                            onChange={(e) =>
+                            value={activeSection.heroLogoOffsetY ?? activeSection.frontLogoOffsetY ?? 0}
+                            onChange={(e) => {
+                              const val = Number(e.target.value);
                               updateSection(activePage.id, activeSection.id, (s) => ({
                                 ...s,
-                                frontLogoOffsetY: Number(e.target.value),
-                              }))
-                            }
+                                heroLogoOffsetY: val,
+                                frontLogoOffsetY: val,
+                              }));
+                            }}
                             className="w-full accent-white cursor-pointer"
                           />
                         </div>
@@ -1881,7 +1937,9 @@ export function VisualBuilderAndDesign({
                             >
                               <Upload className="w-3 h-3 shrink-0" />
                               <span className="truncate">
-                                {activeSection.revealBackgroundMobileImageUrl ? 'Mobile Override ✓' : 'Mobile Override'}
+                                {activeSection.revealBackgroundMobileImageUrl
+                                  ? 'Mobile Override ✓'
+                                  : 'Mobile Override'}
                               </span>
                             </button>
                             {activeSection.revealBackgroundMobileImageUrl && (
@@ -1902,32 +1960,73 @@ export function VisualBuilderAndDesign({
                           </div>
                         </div>
 
-                        <div>
-                          <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] mb-1">
-                            <span>Reveal Overlay Opacity</span>
-                            <span className="font-mono text-white">
-                              {(activeSection.revealOverlayOpacity ?? 0.62).toFixed(2)}
-                            </span>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] mb-1">
+                              <span>Overlay Opacity</span>
+                              <span className="font-mono text-white">
+                                {(activeSection.revealOverlayOpacity ?? 0.62).toFixed(2)}
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={0.9}
+                              step={0.02}
+                              value={activeSection.revealOverlayOpacity ?? 0.62}
+                              onChange={(e) =>
+                                updateSection(activePage.id, activeSection.id, (s) => ({
+                                  ...s,
+                                  revealOverlayOpacity: Number(e.target.value),
+                                }))
+                              }
+                              className="w-full accent-white cursor-pointer"
+                            />
                           </div>
+                          <div>
+                            <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] mb-1">
+                              <span>Background Blur</span>
+                              <span className="font-mono text-white">
+                                {activeSection.revealBackgroundBlurPx ?? 0}px
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={16}
+                              step={1}
+                              value={activeSection.revealBackgroundBlurPx ?? 0}
+                              onChange={(e) =>
+                                updateSection(activePage.id, activeSection.id, (s) => ({
+                                  ...s,
+                                  revealBackgroundBlurPx: Number(e.target.value),
+                                }))
+                              }
+                              className="w-full accent-white cursor-pointer"
+                            />
+                          </div>
+                        </div>
+
+                        <label className="flex items-center gap-1.5 text-[11px] text-[#D4D4D8] cursor-pointer">
                           <input
-                            type="range"
-                            min={0}
-                            max={0.9}
-                            step={0.02}
-                            value={activeSection.revealOverlayOpacity ?? 0.62}
+                            type="checkbox"
+                            checked={activeSection.revealBackgroundParallax !== false}
                             onChange={(e) =>
                               updateSection(activePage.id, activeSection.id, (s) => ({
                                 ...s,
-                                revealOverlayOpacity: Number(e.target.value),
+                                revealBackgroundParallax: e.target.checked,
                               }))
                             }
-                            className="w-full accent-white cursor-pointer"
                           />
-                        </div>
+                          Background Scroll Parallax
+                        </label>
                       </div>
 
-                      {/* Cue Text & Motion Intensity */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-[#27272A]">
+                      {/* Katana Slash Physics & Cue */}
+                      <div className="space-y-2 pt-2 border-t border-[#27272A]">
+                        <p className="text-[10px] uppercase tracking-wider text-[#A1A1AA]">
+                          Katana Slash &amp; Sparks
+                        </p>
                         <div>
                           <label className="block text-[10px] text-[#A1A1AA] mb-1">Scroll Cue Text</label>
                           <input
@@ -1942,66 +2041,268 @@ export function VisualBuilderAndDesign({
                             className="w-full h-8 px-2 bg-[#050505] border border-[#27272A] text-[11px] text-white"
                           />
                         </div>
-                        <div>
-                          <label className="block text-[10px] text-[#A1A1AA] mb-1">Dust Intensity</label>
-                          <select
-                            value={activeSection.dustIntensity || 'medium'}
-                            onChange={(e) =>
-                              updateSection(activePage.id, activeSection.id, (s) => ({
-                                ...s,
-                                dustIntensity: e.target.value as 'low' | 'medium' | 'high',
-                              }))
-                            }
-                            className="w-full h-8 px-2 bg-[#050505] border border-[#27272A] text-[11px] text-white"
-                          >
-                            <option value="low">Low (Minimal)</option>
-                            <option value="medium">Medium (Balanced)</option>
-                            <option value="high">High (Dense Ash)</option>
-                          </select>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] mb-1">
+                              <span>Spark Count</span>
+                              <span className="font-mono text-white">{activeSection.sparkCount ?? 52}</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={120}
+                              step={2}
+                              value={activeSection.sparkCount ?? 52}
+                              onChange={(e) =>
+                                updateSection(activePage.id, activeSection.id, (s) => ({
+                                  ...s,
+                                  sparkCount: Number(e.target.value),
+                                }))
+                              }
+                              className="w-full accent-white cursor-pointer"
+                            />
+                          </div>
+                          <div>
+                            <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] mb-1">
+                              <span>Split Distance</span>
+                              <span className="font-mono text-white">
+                                {activeSection.splitDistanceVw ?? 65}vw
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={25}
+                              max={95}
+                              step={1}
+                              value={activeSection.splitDistanceVw ?? 65}
+                              onChange={(e) =>
+                                updateSection(activePage.id, activeSection.id, (s) => ({
+                                  ...s,
+                                  splitDistanceVw: Number(e.target.value),
+                                }))
+                              }
+                              className="w-full accent-white cursor-pointer"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-[11px] text-[#D4D4D8] pt-1">
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={
+                                (activeSection.katanaFlash ?? activeSection.katanaFlashEnabled) !==
+                                false
+                              }
+                              onChange={(e) =>
+                                updateSection(activePage.id, activeSection.id, (s) => ({
+                                  ...s,
+                                  katanaFlash: e.target.checked,
+                                  katanaFlashEnabled: e.target.checked,
+                                }))
+                              }
+                            />
+                            Katana Flash
+                          </label>
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={
+                                (activeSection.screenShake ?? activeSection.screenShakeEnabled) !==
+                                false
+                              }
+                              onChange={(e) =>
+                                updateSection(activePage.id, activeSection.id, (s) => ({
+                                  ...s,
+                                  screenShake: e.target.checked,
+                                  screenShakeEnabled: e.target.checked,
+                                }))
+                              }
+                            />
+                            Screen Shake
+                          </label>
                         </div>
                       </div>
 
-                      {/* Effect Toggles */}
-                      <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-[11px] text-[#D4D4D8] pt-1">
-                        <label className="flex items-center gap-1.5 cursor-pointer">
+                      {/* Falling Ash Particle Canvas */}
+                      <div className="space-y-2 pt-2 border-t border-[#27272A]">
+                        <div className="flex items-center justify-between">
+                          <p className="text-[10px] uppercase tracking-wider text-[#A1A1AA]">
+                            Falling Ash Particles
+                          </p>
+                          <label className="flex items-center gap-1.5 text-[11px] text-[#EAEAEA] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={
+                                (activeSection.ashEnabled ?? activeSection.ambientAshEnabled) !==
+                                false
+                              }
+                              onChange={(e) =>
+                                updateSection(activePage.id, activeSection.id, (s) => ({
+                                  ...s,
+                                  ashEnabled: e.target.checked,
+                                  ambientAshEnabled: e.target.checked,
+                                }))
+                              }
+                            />
+                            Enabled
+                          </label>
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] mb-1">
+                              <span>Ash Count</span>
+                              <span className="font-mono text-white">{activeSection.ashCount ?? 78}</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={140}
+                              step={2}
+                              value={activeSection.ashCount ?? 78}
+                              onChange={(e) =>
+                                updateSection(activePage.id, activeSection.id, (s) => ({
+                                  ...s,
+                                  ashCount: Number(e.target.value),
+                                }))
+                              }
+                              className="w-full accent-white cursor-pointer"
+                            />
+                          </div>
+                          <div>
+                            <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] mb-1">
+                              <span>Opacity</span>
+                              <span className="font-mono text-white">
+                                {(activeSection.ashOpacity ?? 0.72).toFixed(2)}
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={1}
+                              step={0.02}
+                              value={activeSection.ashOpacity ?? 0.72}
+                              onChange={(e) =>
+                                updateSection(activePage.id, activeSection.id, (s) => ({
+                                  ...s,
+                                  ashOpacity: Number(e.target.value),
+                                }))
+                              }
+                              className="w-full accent-white cursor-pointer"
+                            />
+                          </div>
+                          <div>
+                            <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] mb-1">
+                              <span>Fall Speed</span>
+                              <span className="font-mono text-white">
+                                {(activeSection.ashSpeed ?? 1.0).toFixed(1)}×
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0.2}
+                              max={2.5}
+                              step={0.1}
+                              value={activeSection.ashSpeed ?? 1.0}
+                              onChange={(e) =>
+                                updateSection(activePage.id, activeSection.id, (s) => ({
+                                  ...s,
+                                  ashSpeed: Number(e.target.value),
+                                }))
+                              }
+                              className="w-full accent-white cursor-pointer"
+                            />
+                          </div>
+                          <div>
+                            <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] mb-1">
+                              <span>Wind Drift</span>
+                              <span className="font-mono text-white">
+                                {(activeSection.ashWind ?? 0.35).toFixed(2)}
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={-1.5}
+                              max={1.5}
+                              step={0.05}
+                              value={activeSection.ashWind ?? 0.35}
+                              onChange={(e) =>
+                                updateSection(activePage.id, activeSection.id, (s) => ({
+                                  ...s,
+                                  ashWind: Number(e.target.value),
+                                }))
+                              }
+                              className="w-full accent-white cursor-pointer"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Infinite Editorial Marquee Ticker */}
+                      <div className="space-y-2 pt-2 border-t border-[#27272A]">
+                        <div className="flex items-center justify-between">
+                          <p className="text-[10px] uppercase tracking-wider text-[#A1A1AA]">
+                            Editorial Marquee Ticker
+                          </p>
+                          <label className="flex items-center gap-1.5 text-[11px] text-[#EAEAEA] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={activeSection.marqueeEnabled !== false}
+                              onChange={(e) =>
+                                updateSection(activePage.id, activeSection.id, (s) => ({
+                                  ...s,
+                                  marqueeEnabled: e.target.checked,
+                                }))
+                              }
+                            />
+                            Enabled
+                          </label>
+                        </div>
+                        <div>
+                          <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] mb-1">
+                            <span>Loop Duration</span>
+                            <span className="font-mono text-white">
+                              {activeSection.marqueeSpeedSeconds ?? 28}s
+                            </span>
+                          </div>
                           <input
-                            type="checkbox"
-                            checked={activeSection.katanaFlashEnabled !== false}
+                            type="range"
+                            min={10}
+                            max={60}
+                            step={1}
+                            value={activeSection.marqueeSpeedSeconds ?? 28}
                             onChange={(e) =>
                               updateSection(activePage.id, activeSection.id, (s) => ({
                                 ...s,
-                                katanaFlashEnabled: e.target.checked,
+                                marqueeSpeedSeconds: Number(e.target.value),
                               }))
                             }
+                            className="w-full accent-white cursor-pointer"
                           />
-                          Katana Flash
-                        </label>
-                        <label className="flex items-center gap-1.5 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={activeSection.screenShakeEnabled !== false}
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-[#A1A1AA] mb-1">
+                            Ticker Items (one per line)
+                          </label>
+                          <textarea
+                            rows={4}
+                            value={(
+                              activeSection.marqueeItems ?? [
+                                '240 GSM HEAVYWEIGHT COTTON',
+                                'NATIONWIDE PAKISTAN SHIPPING',
+                                'CASH ON DELIVERY, JAZZCASH & EASYPAISA',
+                                'LIMITED ARCHIVE DROPS',
+                                'DISPATCHED FROM KARACHI',
+                              ]
+                            ).join('\n')}
                             onChange={(e) =>
                               updateSection(activePage.id, activeSection.id, (s) => ({
                                 ...s,
-                                screenShakeEnabled: e.target.checked,
+                                marqueeItems: e.target.value.split('\n'),
                               }))
                             }
+                            className="w-full p-2 bg-[#050505] border border-[#27272A] text-[11px] text-white font-mono leading-relaxed"
                           />
-                          Micro-Shake
-                        </label>
-                        <label className="flex items-center gap-1.5 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={activeSection.ambientAshEnabled !== false}
-                            onChange={(e) =>
-                              updateSection(activePage.id, activeSection.id, (s) => ({
-                                ...s,
-                                ambientAshEnabled: e.target.checked,
-                              }))
-                            }
-                          />
-                          Ambient Ash
-                        </label>
+                        </div>
                       </div>
                     </div>
                   )}

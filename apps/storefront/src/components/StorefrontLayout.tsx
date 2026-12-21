@@ -13,6 +13,7 @@ import {
   Youtube,
 } from 'lucide-react';
 import { API_BASE, useStore } from '../context/StoreContext';
+import { AmbientOverlays } from './AmbientOverlays';
 
 export function StorefrontLayout({ children }: { children: ReactNode }) {
   const { bundle, cartCount, isPreviewMode, resolveMediaUrl, t } = useStore();
@@ -112,8 +113,9 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
       }}
       className="min-h-screen flex flex-col"
     >
+      <AmbientOverlays />
       {isPreviewMode && (
-        <div className="bg-[#EAB308] text-[#09090B] text-xs font-semibold text-center py-1.5 px-4">
+        <div className="relative z-40 bg-[#EAB308] text-[#09090B] text-xs font-semibold text-center py-1.5 px-4">
           DRAFT PREVIEW MODE — Showing unpublished Admin Visual Builder draft.
         </div>
       )}
@@ -121,7 +123,7 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
       {bundle.header.showAnnouncementBar && bundle.header.announcementText && (
         <Link
           to={bundle.header.announcementHref || '/shop'}
-          className="block bg-[#141417] border-b border-[#27272A] text-center text-xs tracking-wider py-2 px-4 text-[#E4E4E7] hover:text-white transition-colors"
+          className="relative z-40 block bg-[#141417] border-b border-[#27272A] text-center text-xs tracking-wider py-2 px-4 text-[#E4E4E7] hover:text-white transition-colors"
         >
           {bundle.header.announcementText}
         </Link>
@@ -388,7 +390,7 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
         <section
           aria-label="Store Highlights"
           style={{ borderColor: bundle.theme.borderSubtle }}
-          className="border-t bg-[#070709]"
+          className="relative z-10 border-t bg-[#070709]"
         >
           <div
             style={{ maxWidth: `${bundle.theme.contentMaxWidthPx}px` }}
@@ -418,7 +420,7 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
           backgroundColor: bundle.theme.bgFooter,
           borderColor: bundle.theme.borderSubtle,
         }}
-        className="border-t py-7 px-4 sm:px-8"
+        className="relative z-10 border-t py-7 px-4 sm:px-8"
       >
         <div
           style={{ maxWidth: `${bundle.theme.contentMaxWidthPx}px` }}

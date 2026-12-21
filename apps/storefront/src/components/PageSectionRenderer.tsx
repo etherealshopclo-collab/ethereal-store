@@ -60,8 +60,8 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
   };
 
   if (section.type === 'hero') {
-    const customFront = (section.frontImageUrl || '').trim();
-    const resolvedFrontRaw = customFront ? resolveAssetUrl(customFront) : fgUrl || '';
+    const customFront = (section.heroLogoImageUrl || section.frontImageUrl || '').trim();
+    const resolvedFrontRaw = customFront ? resolveAssetUrl(customFront) : '';
     const resolvedFrontUrl = resolvedFrontRaw
       ? optimizeCloudinaryDeliveryUrl(resolvedFrontRaw, 1200)
       : '';
@@ -90,27 +90,32 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
     return (
       <div className={visClasses}>
         <HeroKatanaSplit
-          sliceAnimationEnabled={section.sliceAnimationEnabled !== false}
+          katanaEnabled={section.katanaEnabled ?? section.sliceAnimationEnabled ?? true}
           frontMediaMode={section.frontMediaMode || 'image'}
-          frontImageUrl={resolvedFrontUrl}
-          frontImageAlt={section.frontImageAlt || section.eyebrow || 'ETHEREAL'}
+          heroLogoImageUrl={resolvedFrontUrl}
+          heroLogoAlt={section.heroLogoAlt || section.frontImageAlt || section.eyebrow || 'ETHEREAL'}
           frontText={section.frontText || section.eyebrow || 'ETHEREAL'}
-          frontLogoMaxWidthDesktop={section.frontLogoMaxWidthDesktop ?? 760}
-          frontLogoMaxWidthMobile={section.frontLogoMaxWidthMobile ?? 300}
-          frontLogoOffsetY={section.frontLogoOffsetY ?? 0}
+          heroLogoMaxWidthDesktop={section.heroLogoMaxWidthDesktop ?? section.frontLogoMaxWidthDesktop ?? 860}
+          heroLogoMaxWidthMobile={section.heroLogoMaxWidthMobile ?? section.frontLogoMaxWidthMobile ?? 340}
+          heroLogoOffsetY={section.heroLogoOffsetY ?? section.frontLogoOffsetY ?? 0}
           revealBackgroundImageUrl={resolvedBgDesktopUrl}
           revealBackgroundMobileImageUrl={resolvedBgMobileUrl}
           revealOverlayOpacity={section.revealOverlayOpacity ?? 0.62}
+          revealBackgroundBlurPx={section.revealBackgroundBlurPx ?? 0}
+          revealBackgroundParallax={section.revealBackgroundParallax ?? true}
           scrollCueText={section.scrollCueText || 'SCROLL TO UNSHEATHE'}
-          katanaFlashEnabled={section.katanaFlashEnabled !== false}
-          screenShakeEnabled={section.screenShakeEnabled !== false}
-          dustIntensity={section.dustIntensity || 'medium'}
-          ambientAshEnabled={section.ambientAshEnabled !== false}
+          katanaFlash={section.katanaFlash ?? section.katanaFlashEnabled ?? true}
+          screenShake={section.screenShake ?? section.screenShakeEnabled ?? true}
+          sparkCount={section.sparkCount ?? 52}
+          splitDistanceVw={section.splitDistanceVw ?? 65}
           eyebrow={section.eyebrow || ''}
           title={section.heading || ''}
           subtitle={section.subheading || section.body || ''}
           ctaText={ctaText}
           ctaLink={section.ctaHref || '/shop'}
+          marqueeEnabled={section.marqueeEnabled ?? true}
+          marqueeSpeedSeconds={section.marqueeSpeedSeconds ?? 28}
+          marqueeItems={section.marqueeItems || []}
         />
       </div>
     );
@@ -144,7 +149,7 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
 
     return (
       <section
-        className={`relative overflow-hidden ${visClasses}`}
+        className={`relative z-10 overflow-hidden bg-[#050505] ${visClasses}`}
         style={{
           paddingTop: `${section.paddingTopPx ?? 24}px`,
           paddingBottom: `${section.paddingBottomPx ?? 64}px`,
@@ -191,7 +196,7 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
   if (section.type === 'promo_banner') {
     return (
       <section
-        className={`relative overflow-hidden border-y border-[#27272A] ${visClasses}`}
+        className={`relative z-10 overflow-hidden border-y border-[#27272A] bg-[#050505] ${visClasses}`}
         style={{
           paddingTop: `${section.paddingTopPx ?? 48}px`,
           paddingBottom: `${section.paddingBottomPx ?? 48}px`,
@@ -233,7 +238,7 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
   if (section.type === 'brand_intro' || section.type === 'custom_content') {
     return (
       <section
-        className={`relative overflow-hidden ${visClasses}`}
+        className={`relative z-10 overflow-hidden ${visClasses}`}
         style={{
           paddingTop: `${section.paddingTopPx ?? 44}px`,
           paddingBottom: `${section.paddingBottomPx ?? 44}px`,
@@ -270,7 +275,7 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
   if (section.type === 'image_text') {
     return (
       <section
-        className={`relative overflow-hidden ${visClasses}`}
+        className={`relative z-10 overflow-hidden ${visClasses}`}
         style={{
           paddingTop: `${section.paddingTopPx ?? 48}px`,
           paddingBottom: `${section.paddingBottomPx ?? 48}px`,
@@ -315,7 +320,7 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
   if (section.type === 'faq') {
     return (
       <section
-        className={`relative overflow-hidden ${visClasses}`}
+        className={`relative z-10 overflow-hidden ${visClasses}`}
         style={{
           paddingTop: `${section.paddingTopPx ?? 40}px`,
           paddingBottom: `${section.paddingBottomPx ?? 56}px`,
@@ -377,7 +382,7 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
 
     return (
       <section
-        className={`relative border-y border-[#27272A] bg-[#0B0B0D] ${visClasses}`}
+        className={`relative z-10 border-y border-[#27272A] bg-[#0B0B0D] ${visClasses}`}
         style={{
           paddingTop: `${section.paddingTopPx ?? 48}px`,
           paddingBottom: `${section.paddingBottomPx ?? 48}px`,
@@ -415,7 +420,7 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
     if (approvedReviews.length === 0) return null;
     return (
       <section
-        className={`relative ${visClasses}`}
+        className={`relative z-10 ${visClasses}`}
         style={{
           paddingTop: `${section.paddingTopPx ?? 40}px`,
           paddingBottom: `${section.paddingBottomPx ?? 48}px`,

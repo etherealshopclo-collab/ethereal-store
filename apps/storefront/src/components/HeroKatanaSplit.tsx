@@ -1,60 +1,72 @@
-import React, { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
-import "../styles/hero-katana-split.css";
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import '../styles/hero-katana-split.css';
 
-interface Particle {
+interface SparkParticle {
   x: number;
   y: number;
   vx: number;
   vy: number;
-  size: number;
-  alpha: number;
+  life: number;
   decay: number;
-  color: string;
-  kind: "spark" | "dust";
-  wobble: number;
-  wobbleSpeed: number;
-}
-
-interface AshFlake {
-  x: number;
-  y: number;
-  r: number;
-  vy: number;
-  vx: number;
-  alpha: number;
-  phase: number;
+  len: number;
 }
 
 export interface HeroKatanaSplitProps {
-  sliceAnimationEnabled: boolean;
-  frontMediaMode: "image" | "text";
-  frontImageUrl: string;
-  frontImageAlt: string;
+  katanaEnabled: boolean;
+  frontMediaMode: 'image' | 'text';
+  heroLogoImageUrl: string;
+  heroLogoAlt: string;
   frontText: string;
-  frontLogoMaxWidthDesktop: number;
-  frontLogoMaxWidthMobile: number;
-  frontLogoOffsetY: number;
+  heroLogoMaxWidthDesktop: number;
+  heroLogoMaxWidthMobile: number;
+  heroLogoOffsetY: number;
   revealBackgroundImageUrl: string;
   revealBackgroundMobileImageUrl?: string;
   revealOverlayOpacity: number;
+  revealBackgroundBlurPx: number;
+  revealBackgroundParallax: boolean;
   scrollCueText: string;
-  katanaFlashEnabled: boolean;
-  screenShakeEnabled: boolean;
-  dustIntensity: "low" | "medium" | "high";
-  ambientAshEnabled: boolean;
+  katanaFlash: boolean;
+  screenShake: boolean;
+  sparkCount: number;
+  splitDistanceVw: number;
   eyebrow: string;
   title: string;
   subtitle: string;
   ctaText: string;
   ctaLink: string;
+  marqueeEnabled: boolean;
+  marqueeSpeedSeconds: number;
+  marqueeItems: string[];
 }
 
-const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
-const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
-const easeInOutQuad = (t: number) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+const DEFAULT_MARQUEE_ITEMS = [
+  '240 GSM HEAVYWEIGHT COTTON',
+  'NATIONWIDE PAKISTAN SHIPPING',
+  'CASH ON DELIVERY, JAZZCASH & EASYPAISA',
+  'LIMITED ARCHIVE DROPS',
+  'DISPATCHED FROM KARACHI',
+];
 
-const DUST_PALETTE = ["#ffffff", "#e5e5e5", "#c4c4c4", "#9a9a9a", "#6e6e6e"];
+// Monochrome bone-gradient ETHEREAL SVG wordmark fallback when no custom logo is uploaded
+const DEFAULT_ETHEREAL_WORDMARK_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 260" fill="none">
+    <defs>
+      <linearGradient id="bone" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#ffffff"/>
+        <stop offset="52%" stop-color="#e5e3de"/>
+        <stop offset="100%" stop-color="#8c8982"/>
+      </linearGradient>
+    </defs>
+    <text x="460" y="138" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="112" font-weight="400" letter-spacing="28" fill="url(#bone)">ETHEREAL</text>
+    <line x1="155" y1="176" x2="255" y2="176" stroke="#a1a1aa" stroke-opacity="0.45" stroke-width="1"/>
+    <text x="460" y="182" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="400" letter-spacing="10" fill="#d4d4d8">ARCHIVE &#8212; KARACHI</text>
+    <line x1="665" y1="176" x2="765" y2="176" stroke="#a1a1aa" stroke-opacity="0.45" stroke-width="1"/>
+  </svg>`
+)}`;
+
+const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
 
 export const HeroKatanaSplit: React.FC<HeroKatanaSplitProps> = (props) => {
   const stageRef = useRef<HTMLElement | null>(null);
@@ -68,30 +80,31 @@ export const HeroKatanaSplit: React.FC<HeroKatanaSplitProps> = (props) => {
   const bgLayerRef = useRef<HTMLDivElement | null>(null);
   const revealRef = useRef<HTMLDivElement | null>(null);
   const cueRef = useRef<HTMLDivElement | null>(null);
-  const fxCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const ashCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sparksCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [isMobile, setIsMobile] = useState(
-    typeof window !== "undefined" ? window.innerWidth <= 768 : false
+    typeof window !== 'undefined' ? window.innerWidth <= 768 : false
   );
-  const [reducedMotion, setReducedMotion] = useState(false);
-  const [isSliced, setIsSliced] = useState(false);
+  const [reducedMotion, setReducedMotion] = useState(
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false
+  );
 
   const slashedRef = useRef(false);
-  const lastProgressRef = useRef(0);
-  const particlesRef = useRef<Particle[]>([]);
-  const seamAngleDegRef = useRef(-18);
+  const slashAngleRadRef = useRef(-0.22);
+  const sparksRef = useRef<SparkParticle[]>([]);
 
   useEffect(() => {
-    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
     setReducedMotion(mq.matches);
     const onMq = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
     const onResize = () => setIsMobile(window.innerWidth <= 768);
-    mq.addEventListener("change", onMq);
-    window.addEventListener("resize", onResize);
+    mq.addEventListener('change', onMq);
+    window.addEventListener('resize', onResize);
     return () => {
-      mq.removeEventListener("change", onMq);
-      window.removeEventListener("resize", onResize);
+      mq.removeEventListener('change', onMq);
+      window.removeEventListener('resize', onResize);
     };
   }, []);
 
@@ -100,431 +113,405 @@ export const HeroKatanaSplit: React.FC<HeroKatanaSplitProps> = (props) => {
       ? props.revealBackgroundMobileImageUrl
       : props.revealBackgroundImageUrl;
 
+  const activeLogoUrl = props.heroLogoImageUrl || DEFAULT_ETHEREAL_WORDMARK_SVG;
+
+  const marqueeList = useMemo(() => {
+    const clean = (props.marqueeItems || []).map((item) => item.trim()).filter(Boolean);
+    return clean.length > 0 ? clean : DEFAULT_MARQUEE_ITEMS;
+  }, [props.marqueeItems]);
+
+  const marqueeDuration = Math.max(8, Math.min(90, props.marqueeSpeedSeconds || 28));
+
   useEffect(() => {
-    if (!props.sliceAnimationEnabled || reducedMotion) return;
+    slashedRef.current = false;
+    sparksRef.current = [];
 
-    const fxCanvas = fxCanvasRef.current;
-    const ashCanvas = ashCanvasRef.current;
+    if (!props.katanaEnabled || reducedMotion) return;
+
+    const stage = stageRef.current;
     const stickyEl = stickyRef.current;
-    if (!fxCanvas || !ashCanvas || !stickyEl) return;
+    const canvas = sparksCanvasRef.current;
+    if (!stage || !stickyEl || !canvas) return;
 
-    const fxCtx = fxCanvas.getContext("2d");
-    const ashCtx = ashCanvas.getContext("2d");
-    if (!fxCtx || !ashCtx) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
 
-    let rafId = 0;
+    let rafSparks = 0;
+    let rafScroll = 0;
     let dpr = Math.min(window.devicePixelRatio || 1, 2);
 
-    const resizeCanvases = () => {
+    const updateAngleAndCanvas = () => {
       dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const rect = stickyEl.getBoundingClientRect();
-      for (const c of [fxCanvas, ashCanvas]) {
-        c.width = Math.max(1, Math.floor(rect.width * dpr));
-        c.height = Math.max(1, Math.floor(rect.height * dpr));
-      }
-      if (boxRef.current) {
-        const b = boxRef.current.getBoundingClientRect();
-        if (b.width > 10 && b.height > 10) {
-          const deg = (Math.atan2(-0.44 * b.height, b.width) * 180) / Math.PI;
-          seamAngleDegRef.current = deg;
-          if (beamRef.current) {
-            beamRef.current.style.transform = `translate(-50%, -50%) rotate(${deg}deg)`;
-          }
-          if (seamRef.current) {
-            seamRef.current.style.transform = `translate(-50%, -50%) rotate(${deg}deg)`;
-          }
+      const sRect = stickyEl.getBoundingClientRect();
+      canvas.width = Math.max(1, Math.floor(sRect.width * dpr));
+      canvas.height = Math.max(1, Math.floor(sRect.height * dpr));
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const box = boxRef.current;
+      if (box) {
+        const rect = box.getBoundingClientRect();
+        if (rect.width > 10 && rect.height > 10) {
+          const dx = rect.width;
+          const dy = -0.44 * rect.height;
+          const rad = Math.atan2(dy, dx);
+          slashAngleRadRef.current = rad;
+          const deg = rad * (180 / Math.PI);
+          const transform = `translate(-50%, -50%) rotate(${deg.toFixed(3)}deg)`;
+          if (beamRef.current) beamRef.current.style.transform = transform;
+          if (seamRef.current) seamRef.current.style.transform = transform;
         }
       }
     };
 
-    resizeCanvases();
-    const ro = new ResizeObserver(resizeCanvases);
-    ro.observe(stickyEl);
-    if (boxRef.current) ro.observe(boxRef.current);
+    const drawSparks = () => {
+      const w = stickyEl.clientWidth;
+      const h = stickyEl.clientHeight;
+      ctx.clearRect(0, 0, w, h);
 
-    const ashCount = props.ambientAshEnabled ? (window.innerWidth <= 768 ? 32 : 68) : 0;
-    const ashFlakes: AshFlake[] = Array.from({ length: ashCount }, () => ({
-      x: Math.random() * stickyEl.clientWidth,
-      y: Math.random() * stickyEl.clientHeight,
-      r: 0.7 + Math.random() * 1.9,
-      vy: 0.25 + Math.random() * 0.65,
-      vx: 0.15 + Math.random() * 0.4,
-      alpha: 0.15 + Math.random() * 0.45,
-      phase: Math.random() * Math.PI * 2,
-    }));
+      const list = sparksRef.current;
+      if (list.length === 0) {
+        rafSparks = 0;
+        return;
+      }
 
-    const intensityMult =
-      props.dustIntensity === "high" ? 1.5 : props.dustIntensity === "low" ? 0.55 : 1.0;
-    const maxParticles = window.innerWidth <= 768 ? 220 : 520;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6;
+      ctx.lineCap = 'round';
+      ctx.shadowColor = '#ffffff';
+      ctx.shadowBlur = 10;
 
-    const spawnKatanaSparks = () => {
-      if (!boxRef.current) return;
+      for (let i = list.length - 1; i >= 0; i--) {
+        const sp = list[i];
+        sp.x += sp.vx;
+        sp.y += sp.vy;
+        sp.vx *= 0.96;
+        sp.vy *= 0.96;
+        sp.vy += 0.06;
+        sp.life -= sp.decay;
+
+        if (sp.life <= 0) {
+          list.splice(i, 1);
+          continue;
+        }
+
+        const speed = Math.hypot(sp.vx, sp.vy) || 1;
+        const tailX = sp.x - (sp.vx / speed) * sp.len;
+        const tailY = sp.y - (sp.vy / speed) * sp.len;
+
+        ctx.globalAlpha = clamp(sp.life, 0, 1);
+        ctx.beginPath();
+        ctx.moveTo(tailX, tailY);
+        ctx.lineTo(sp.x, sp.y);
+        ctx.stroke();
+      }
+
+      ctx.shadowBlur = 0;
+      ctx.globalAlpha = 1;
+
+      if (list.length > 0) {
+        rafSparks = window.requestAnimationFrame(drawSparks);
+      } else {
+        rafSparks = 0;
+      }
+    };
+
+    const spawnSparks = () => {
+      const box = boxRef.current;
+      if (!box) return;
       const sRect = stickyEl.getBoundingClientRect();
-      const bRect = boxRef.current.getBoundingClientRect();
-      const x0 = bRect.left - sRect.left;
-      const y0 = bRect.top - sRect.top + bRect.height * 0.72;
-      const x1 = bRect.right - sRect.left;
-      const y1 = bRect.top - sRect.top + bRect.height * 0.28;
-      const count = Math.round((window.innerWidth <= 768 ? 26 : 48) * intensityMult);
+      const bRect = box.getBoundingClientRect();
+      const startX = bRect.left - sRect.left;
+      const startY = bRect.top - sRect.top + 0.72 * bRect.height;
+      const endX = bRect.right - sRect.left;
+      const endY = bRect.top - sRect.top + 0.28 * bRect.height;
+      const rad = slashAngleRadRef.current;
+      const baseCount = Math.max(0, Math.min(180, props.sparkCount ?? 52));
+      const count = window.innerWidth <= 768 ? Math.round(baseCount * 0.65) : baseCount;
 
       for (let i = 0; i < count; i++) {
         const t = Math.random();
-        const px = x0 + (x1 - x0) * t;
-        const py = y0 + (y1 - y0) * t;
-        const speed = 2.5 + Math.random() * 6.5;
-        const angle = (Math.random() - 0.5) * Math.PI * 2;
-        particlesRef.current.push({
+        const px = startX + (endX - startX) * t;
+        const py = startY + (endY - startY) * t;
+        const side = Math.random() < 0.5 ? -1 : 1;
+        const perp = rad + side * (Math.PI / 2) + (Math.random() - 0.5) * 0.9;
+        const speed = 2.6 + Math.random() * 10.5;
+        sparksRef.current.push({
           x: px,
           y: py,
-          vx: Math.cos(angle) * speed,
-          vy: Math.sin(angle) * speed - 0.6,
-          size: 1.2 + Math.random() * 2.2,
-          alpha: 0.95,
-          decay: 0.028 + Math.random() * 0.025,
-          color: "#ffffff",
-          kind: "spark",
-          wobble: Math.random() * Math.PI * 2,
-          wobbleSpeed: 0.08,
+          vx: Math.cos(perp) * speed,
+          vy: Math.sin(perp) * speed,
+          life: 1,
+          decay: 0.02 + Math.random() * 0.026,
+          len: 6 + Math.random() * 14,
         });
+      }
+
+      if (!rafSparks && sparksRef.current.length > 0) {
+        rafSparks = window.requestAnimationFrame(drawSparks);
       }
     };
 
-    const spawnDustFromHalf = (
-      el: HTMLElement | null,
-      dirX: number,
-      dustP: number,
-      scrollDelta: number
-    ) => {
-      if (!el || particlesRef.current.length >= maxParticles) return;
-      const sRect = stickyEl.getBoundingClientRect();
-      const r = el.getBoundingClientRect();
-      if (r.width < 8 || r.height < 8) return;
+    const triggerKatanaSlash = () => {
+      updateAngleAndCanvas();
+      spawnSparks();
 
-      const baseEmit = Math.round(
-        (window.innerWidth <= 768 ? 4 : 9) *
-          intensityMult *
-          (1 + Math.min(scrollDelta * 35, 2.5))
-      );
-      for (let i = 0; i < baseEmit; i++) {
-        const erodeBias = clamp(dustP + (Math.random() - 0.5) * 0.35, 0.05, 0.95);
-        const relX = dirX < 0 ? erodeBias : 1 - erodeBias;
-        const relY = 0.12 + Math.random() * 0.76;
-        const px = r.left - sRect.left + r.width * relX;
-        const py = r.top - sRect.top + r.height * relY;
-
-        particlesRef.current.push({
-          x: px,
-          y: py,
-          vx: dirX * (1.1 + Math.random() * 3.4) + (Math.random() - 0.5) * 0.9,
-          vy: -0.4 - Math.random() * 1.9 + (dirX > 0 ? 0.5 : -0.5),
-          size: 1.0 + Math.random() * 2.6,
-          alpha: 0.75 + Math.random() * 0.25,
-          decay: 0.012 + Math.random() * 0.018,
-          color: DUST_PALETTE[Math.floor(Math.random() * DUST_PALETTE.length)],
-          kind: "dust",
-          wobble: Math.random() * Math.PI * 2,
-          wobbleSpeed: 0.05 + Math.random() * 0.09,
-        });
-      }
-    };
-
-    const triggerSlashFX = () => {
-      spawnKatanaSparks();
       if (beamRef.current) {
-        beamRef.current.classList.remove("fire");
+        beamRef.current.classList.remove('fire');
         void beamRef.current.offsetWidth;
-        beamRef.current.classList.add("fire");
+        beamRef.current.classList.add('fire');
       }
-      if (props.katanaFlashEnabled && flashRef.current) {
-        flashRef.current.classList.remove("fire");
+      if (props.katanaFlash && flashRef.current) {
+        flashRef.current.classList.remove('fire');
         void flashRef.current.offsetWidth;
-        flashRef.current.classList.add("fire");
+        flashRef.current.classList.add('fire');
       }
-      if (props.screenShakeEnabled && stickyRef.current) {
-        stickyRef.current.classList.remove("shake");
+      if (props.screenShake && stickyRef.current) {
+        stickyRef.current.classList.remove('shake');
         void stickyRef.current.offsetWidth;
-        stickyRef.current.classList.add("shake");
+        stickyRef.current.classList.add('shake');
       }
     };
+
+    const splitDist = props.splitDistanceVw ?? 65;
+    const bgParallax = props.revealBackgroundParallax !== false;
+    const blurPx = Math.max(0, props.revealBackgroundBlurPx ?? 0);
 
     const updateScrollScene = () => {
-      const stage = stageRef.current;
-      if (!stage) return;
-      const rect = stage.getBoundingClientRect();
+      rafScroll = 0;
       const totalScrollable = Math.max(1, stage.offsetHeight - window.innerHeight);
-      const p = clamp(-rect.top / totalScrollable, 0, 1);
-      const prevP = lastProgressRef.current;
-      const delta = Math.abs(p - prevP);
-      lastProgressRef.current = p;
+      const p = clamp(-stage.getBoundingClientRect().top / totalScrollable, 0, 1);
 
       if (cueRef.current) {
-        cueRef.current.style.opacity = String(clamp(1 - p * 12, 0, 1));
+        cueRef.current.style.opacity = String(Math.max(0, 1 - p * 8));
       }
 
-      const slicedNow = p >= 0.03;
-      setIsSliced((prev) => (prev !== slicedNow ? slicedNow : prev));
-
-      if (p >= 0.045 && !slashedRef.current) {
+      if (p >= 0.1 && !slashedRef.current) {
         slashedRef.current = true;
-        triggerSlashFX();
-      } else if (p < 0.015 && slashedRef.current) {
+        triggerKatanaSlash();
+      } else if (p < 0.03 && slashedRef.current) {
         slashedRef.current = false;
       }
 
       if (seamRef.current) {
-        const seamOp =
-          p < 0.04
-            ? 0
-            : p < 0.14
-            ? (p - 0.04) / 0.1
-            : clamp(1 - (p - 0.14) / 0.14, 0, 1);
-        seamRef.current.style.opacity = String(seamOp * 0.85);
+        const seamOp = p < 0.09 ? 0 : p < 0.24 ? Math.max(0, 1 - Math.abs(p - 0.13) / 0.14) : 0;
+        seamRef.current.style.opacity = String(seamOp);
       }
 
-      const splitP = easeInOutQuad(clamp((p - 0.07) / 0.72, 0, 1));
-      const maxX = window.innerWidth * (window.innerWidth <= 768 ? 0.52 : 0.44);
-      const maxY = window.innerHeight * 0.14;
+      const sp = clamp((p - 0.14) / 0.72, 0, 1);
+      const eased = sp < 0.5 ? 2 * sp * sp : 1 - Math.pow(-2 * sp + 2, 2) / 2;
+      const logoFade = Math.max(0, 1 - Math.max(0, (sp - 0.55) / 0.45));
 
-      const dustP = clamp((p - 0.36) / 0.44, 0, 1);
-      const halfOpacity = clamp(1 - Math.pow(dustP, 1.35), 0, 1);
-      const blurPx = dustP * 5.5;
-
-      const maskStop = Math.round(dustP * 115);
-      const topMask =
-        dustP > 0.01
-          ? `linear-gradient(112deg, transparent ${Math.max(0, maskStop - 22)}%, rgba(0,0,0,0.45) ${maskStop}%, #000 ${Math.min(100, maskStop + 26)}%)`
-          : "none";
-      const bottomMask =
-        dustP > 0.01
-          ? `linear-gradient(292deg, transparent ${Math.max(0, maskStop - 22)}%, rgba(0,0,0,0.45) ${maskStop}%, #000 ${Math.min(100, maskStop + 26)}%)`
-          : "none";
-
+      const sliced = p >= 0.085;
       if (topHalfRef.current) {
-        topHalfRef.current.style.transform = `translate3d(${-splitP * maxX}px, ${-splitP * maxY}px, 0) rotate(${-splitP * 7}deg)`;
-        topHalfRef.current.style.opacity = String(halfOpacity);
-        topHalfRef.current.style.filter = blurPx > 0.1 ? `blur(${blurPx.toFixed(2)}px)` : "none";
-        topHalfRef.current.style.maskImage = topMask;
-        topHalfRef.current.style.webkitMaskImage = topMask;
+        topHalfRef.current.classList.toggle('is-sliced', sliced);
+        topHalfRef.current.style.transform = `translate(${(-eased * splitDist).toFixed(3)}vw, ${(-eased * 9).toFixed(3)}vh) rotate(${(-eased * 6.5).toFixed(3)}deg)`;
+        topHalfRef.current.style.opacity = String(logoFade);
       }
-
       if (bottomHalfRef.current) {
-        bottomHalfRef.current.style.transform = `translate3d(${splitP * maxX}px, ${splitP * maxY}px, 0) rotate(${splitP * 7}deg)`;
-        bottomHalfRef.current.style.opacity = slicedNow ? String(halfOpacity) : "0";
-        bottomHalfRef.current.style.filter = blurPx > 0.1 ? `blur(${blurPx.toFixed(2)}px)` : "none";
-        bottomHalfRef.current.style.maskImage = bottomMask;
-        bottomHalfRef.current.style.webkitMaskImage = bottomMask;
+        bottomHalfRef.current.classList.toggle('is-sliced', sliced);
+        bottomHalfRef.current.style.transform = `translate(${(eased * splitDist).toFixed(3)}vw, ${(eased * 9).toFixed(3)}vh) rotate(${(eased * 6.5).toFixed(3)}deg)`;
+        bottomHalfRef.current.style.opacity = sliced ? String(logoFade) : '0';
       }
 
-      if (dustP > 0.02 && dustP < 0.96 && delta > 0.0005) {
-        spawnDustFromHalf(topHalfRef.current, -1, dustP, delta);
-        spawnDustFromHalf(bottomHalfRef.current, 1, dustP, delta);
-      }
-
-      const bgP = easeOutCubic(clamp((p - 0.48) / 0.46, 0, 1));
-      if (bgLayerRef.current) {
-        bgLayerRef.current.style.opacity = String(bgP);
-        bgLayerRef.current.style.transform = `scale(${(1.1 - bgP * 0.1).toFixed(4)})`;
-      }
-
-      const revP = easeOutCubic(clamp((p - 0.58) / 0.34, 0, 1));
+      const rp = clamp((p - 0.22) / 0.48, 0, 1);
       if (revealRef.current) {
-        revealRef.current.style.opacity = String(revP);
-        revealRef.current.style.transform = `scale(${(0.94 + revP * 0.06).toFixed(4)}) translateY(${(16 * (1 - revP)).toFixed(2)}px)`;
-        revealRef.current.classList.toggle("active", revP > 0.55);
+        revealRef.current.style.opacity = String(rp);
+        revealRef.current.style.transform = `scale(${(0.92 + rp * 0.08).toFixed(4)}) translateY(${((1 - rp) * 20).toFixed(2)}px)`;
+        revealRef.current.classList.toggle('active', rp > 0.35);
+      }
+
+      if (bgLayerRef.current) {
+        bgLayerRef.current.style.opacity = String(Math.min(1, rp * 1.15));
+        bgLayerRef.current.style.transform = bgParallax
+          ? `scale(${(1.08 - rp * 0.06).toFixed(4)}) translateY(${((p - 0.5) * -28).toFixed(2)}px)`
+          : 'scale(1.02)';
+        bgLayerRef.current.style.filter = blurPx > 0 ? `blur(${blurPx}px)` : 'none';
       }
     };
 
-    const tick = () => {
+    const scheduleScroll = () => {
+      if (!rafScroll) rafScroll = window.requestAnimationFrame(updateScrollScene);
+    };
+
+    updateAngleAndCanvas();
+    updateScrollScene();
+
+    const ro = new ResizeObserver(() => {
+      updateAngleAndCanvas();
       updateScrollScene();
+    });
+    ro.observe(stickyEl);
+    if (boxRef.current) ro.observe(boxRef.current);
 
-      const w = stickyEl.clientWidth;
-      const h = stickyEl.clientHeight;
-      fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      fxCtx.clearRect(0, 0, w, h);
+    window.addEventListener('scroll', scheduleScroll, { passive: true });
+    window.addEventListener('resize', updateAngleAndCanvas);
 
-      const list = particlesRef.current;
-      for (let i = list.length - 1; i >= 0; i--) {
-        const pt = list[i];
-        pt.wobble += pt.wobbleSpeed;
-        if (pt.kind === "dust") {
-          pt.x += pt.vx + Math.sin(pt.wobble) * 0.7;
-          pt.y += pt.vy + Math.cos(pt.wobble * 0.7) * 0.45;
-          pt.vx *= 0.985;
-          pt.vy -= 0.015;
-        } else {
-          pt.x += pt.vx;
-          pt.y += pt.vy;
-          pt.vx *= 0.94;
-          pt.vy *= 0.94;
-        }
-        pt.alpha -= pt.decay;
-        if (pt.alpha <= 0) {
-          list.splice(i, 1);
-          continue;
-        }
-        fxCtx.globalAlpha = clamp(pt.alpha, 0, 1);
-        fxCtx.fillStyle = pt.color;
-        if (pt.kind === "spark") {
-          fxCtx.fillRect(pt.x, pt.y, pt.size * 2.2, pt.size * 0.8);
-        } else {
-          fxCtx.fillRect(pt.x, pt.y, pt.size, pt.size);
-        }
-      }
-      fxCtx.globalAlpha = 1;
-
-      ashCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ashCtx.clearRect(0, 0, w, h);
-      if (ashFlakes.length > 0 && lastProgressRef.current > 0.4) {
-        const ashVisibility = clamp((lastProgressRef.current - 0.4) / 0.35, 0, 1);
-        for (const f of ashFlakes) {
-          f.phase += 0.015;
-          f.y -= f.vy;
-          f.x += f.vx + Math.sin(f.phase) * 0.35;
-          if (f.y < -10) {
-            f.y = h + 10;
-            f.x = Math.random() * w;
-          }
-          if (f.x > w + 10) f.x = -10;
-          ashCtx.globalAlpha = f.alpha * ashVisibility;
-          ashCtx.fillStyle = "#e5e5e5";
-          ashCtx.beginPath();
-          ashCtx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
-          ashCtx.fill();
-        }
-        ashCtx.globalAlpha = 1;
-      }
-
-      rafId = requestAnimationFrame(tick);
-    };
-
-    rafId = requestAnimationFrame(tick);
     return () => {
-      cancelAnimationFrame(rafId);
+      if (rafSparks) window.cancelAnimationFrame(rafSparks);
+      if (rafScroll) window.cancelAnimationFrame(rafScroll);
+      window.removeEventListener('scroll', scheduleScroll);
+      window.removeEventListener('resize', updateAngleAndCanvas);
       ro.disconnect();
+      sparksRef.current = [];
     };
   }, [
-    props.sliceAnimationEnabled,
-    props.katanaFlashEnabled,
-    props.screenShakeEnabled,
-    props.dustIntensity,
-    props.ambientAshEnabled,
+    props.katanaEnabled,
+    props.katanaFlash,
+    props.screenShake,
+    props.sparkCount,
+    props.splitDistanceVw,
+    props.revealBackgroundBlurPx,
+    props.revealBackgroundParallax,
     reducedMotion,
+    activeLogoUrl,
   ]);
 
-  const logoMaxW = isMobile ? props.frontLogoMaxWidthMobile : props.frontLogoMaxWidthDesktop;
+  const logoMaxW = isMobile ? props.heroLogoMaxWidthMobile : props.heroLogoMaxWidthDesktop;
+  const overlayOpacity = clamp(props.revealOverlayOpacity ?? 0.62, 0, 0.9);
+  const blurPx = Math.max(0, props.revealBackgroundBlurPx ?? 0);
 
-  if (!props.sliceAnimationEnabled || reducedMotion) {
+  const renderMarquee = () => {
+    if (!props.marqueeEnabled || marqueeList.length === 0) return null;
+    const renderGroup = (keyPrefix: string, ariaHidden?: boolean) => (
+      <div className="marquee-group" aria-hidden={ariaHidden}>
+        {marqueeList.map((item, idx) => (
+          <React.Fragment key={`${keyPrefix}-${idx}`}>
+            <span className="marquee-item">{item}</span>
+            <span className="marquee-sep" aria-hidden="true">
+              ✦
+            </span>
+          </React.Fragment>
+        ))}
+      </div>
+    );
+
     return (
-      <section className="relative min-h-[82vh] w-full flex items-center justify-center overflow-hidden bg-[#050505]">
-        {activeBgUrl && (
-          <div
-            className="absolute inset-0 bg-cover bg-center"
-            style={{ backgroundImage: `url(${activeBgUrl})` }}
-          />
-        )}
+      <div className="marquee-wrap" aria-label="Brand Highlights">
         <div
-          className="absolute inset-0"
-          style={{ background: `rgba(5, 5, 5, ${props.revealOverlayOpacity})` }}
-        />
-        <div className="relative z-10 text-center max-w-3xl px-6">
-          {props.eyebrow && <div className="hero-eyebrow">{props.eyebrow}</div>}
-          <h1 className="font-serif text-4xl md:text-6xl uppercase tracking-[0.16em] text-[#F5F5F5] mb-5">
-            {props.title}
-          </h1>
-          {props.subtitle && (
-            <p className="text-sm md:text-base text-[#D4D4D8] max-w-xl mx-auto mb-8">
-              {props.subtitle}
-            </p>
-          )}
-          <Link
-            to={props.ctaLink || "/shop"}
-            className="inline-flex items-center gap-3 px-9 py-3.5 bg-[#EAEAEA] text-[#09090B] hover:bg-white text-xs font-semibold uppercase tracking-[0.24em] transition-colors"
-          >
-            {props.ctaText || "SHOP NOW →"}
-          </Link>
+          className="marquee-track"
+          style={{ animationDuration: `${marqueeDuration}s` }}
+        >
+          {renderGroup('a')}
+          {renderGroup('b', true)}
         </div>
-      </section>
+      </div>
+    );
+  };
+
+  if (!props.katanaEnabled || reducedMotion) {
+    return (
+      <>
+        <section className="relative min-h-[82vh] w-full flex items-center justify-center overflow-hidden bg-[#050505]">
+          {activeBgUrl && (
+            <div
+              className="absolute inset-0 bg-cover bg-center"
+              style={{
+                backgroundImage: `url(${activeBgUrl})`,
+                filter: blurPx > 0 ? `blur(${blurPx}px)` : undefined,
+                zIndex: 1,
+              }}
+            />
+          )}
+          <div
+            className="hero-bg-overlay"
+            style={{ background: `rgba(5, 5, 5, ${overlayOpacity})` }}
+          />
+          <div className="relative z-10 text-center max-w-3xl px-6 py-16">
+            {props.eyebrow && <div className="hero-eyebrow">{props.eyebrow}</div>}
+            <h1 className="hero-reveal-title">{props.title}</h1>
+            {props.subtitle && <p className="hero-reveal-subtitle">{props.subtitle}</p>}
+            <Link to={props.ctaLink || '/shop'} className="hero-reveal-cta">
+              {props.ctaText || 'SHOP NOW →'}
+            </Link>
+          </div>
+        </section>
+        {renderMarquee()}
+      </>
     );
   }
 
   const renderForeground = () =>
-    props.frontMediaMode === "text" || !props.frontImageUrl ? (
+    props.frontMediaMode === 'text' ? (
       <div className="py-10 text-center select-none">
         <span className="font-serif text-5xl sm:text-7xl md:text-8xl uppercase tracking-[0.24em] text-[#F5F5F5] drop-shadow-[0_18px_40px_rgba(0,0,0,0.85)]">
-          {props.frontText || "ETHEREAL"}
+          {props.frontText || 'ETHEREAL'}
         </span>
       </div>
     ) : (
-      <img src={props.frontImageUrl} alt={props.frontImageAlt || "ETHEREAL"} />
+      <img
+        src={activeLogoUrl}
+        alt={props.heroLogoAlt || 'ETHEREAL'}
+        onLoad={() => {
+          const box = boxRef.current;
+          if (!box) return;
+          const rect = box.getBoundingClientRect();
+          if (rect.width > 10 && rect.height > 10) {
+            const rad = Math.atan2(-0.44 * rect.height, rect.width);
+            slashAngleRadRef.current = rad;
+            const t = `translate(-50%, -50%) rotate(${(rad * (180 / Math.PI)).toFixed(3)}deg)`;
+            if (beamRef.current) beamRef.current.style.transform = t;
+            if (seamRef.current) seamRef.current.style.transform = t;
+          }
+        }}
+      />
     );
 
   return (
-    <section className="hero-stage" ref={stageRef}>
-      <div className="hero-sticky" ref={stickyRef}>
-        <div
-          className="hero-bg-layer"
-          ref={bgLayerRef}
-          style={activeBgUrl ? { backgroundImage: `url(${activeBgUrl})` } : undefined}
-        />
-        <div
-          className="hero-bg-overlay"
-          style={{ background: `rgba(5, 5, 5, ${props.revealOverlayOpacity})` }}
-        />
-        <canvas className="hero-ash-canvas" ref={ashCanvasRef} />
-
-        <div className="hero-reveal" ref={revealRef}>
-          {props.eyebrow && <div className="hero-eyebrow">{props.eyebrow}</div>}
-          <h1 className="font-serif text-3xl sm:text-5xl md:text-6xl font-normal uppercase tracking-[0.16em] leading-[1.1] text-[#F5F5F5] mb-5 drop-shadow-[0_6px_36px_rgba(0,0,0,0.9)]">
-            {props.title}
-          </h1>
-          {props.subtitle && (
-            <p className="text-sm sm:text-base text-[#D4D4D8] max-w-xl mx-auto mb-8">
-              {props.subtitle}
-            </p>
-          )}
-          <Link
-            to={props.ctaLink || "/shop"}
-            className="inline-flex items-center gap-3 px-9 py-3.5 border border-[#EAEAEA] bg-[#EAEAEA] text-[#09090B] hover:bg-transparent hover:text-[#F5F5F5] text-xs font-semibold uppercase tracking-[0.24em] transition-colors"
-          >
-            {props.ctaText || "SHOP NOW →"}
-          </Link>
-        </div>
-
-        <div className="logo-split-wrapper">
+    <>
+      <section className="hero-stage" ref={stageRef}>
+        <div className="hero-sticky" ref={stickyRef}>
           <div
-            className="logo-split-box"
-            ref={boxRef}
+            className="hero-bg-layer"
+            ref={bgLayerRef}
             style={{
-              maxWidth: `${logoMaxW}px`,
-              transform: `translateY(${props.frontLogoOffsetY || 0}px)`,
+              ...(activeBgUrl ? { backgroundImage: `url(${activeBgUrl})` } : {}),
+              ...(blurPx > 0 ? { filter: `blur(${blurPx}px)` } : {}),
             }}
-          >
+          />
+          <div
+            className="hero-bg-overlay"
+            style={{ background: `rgba(5, 5, 5, ${overlayOpacity})` }}
+          />
+
+          <div className="hero-reveal" ref={revealRef}>
+            {props.eyebrow && <div className="hero-eyebrow">{props.eyebrow}</div>}
+            <h1 className="hero-reveal-title">{props.title}</h1>
+            {props.subtitle && <p className="hero-reveal-subtitle">{props.subtitle}</p>}
+            <Link to={props.ctaLink || '/shop'} className="hero-reveal-cta">
+              {props.ctaText || 'SHOP NOW →'}
+            </Link>
+          </div>
+
+          <div className="logo-split-wrapper">
             <div
-              className={`logo-half logo-half-top ${isSliced ? "is-sliced" : ""}`}
-              ref={topHalfRef}
+              className="logo-split-box"
+              ref={boxRef}
+              style={{
+                maxWidth: `${logoMaxW}px`,
+                transform: `translateY(${props.heroLogoOffsetY || 0}px)`,
+              }}
             >
-              {renderForeground()}
+              <div className="logo-half logo-half-top" ref={topHalfRef}>
+                {renderForeground()}
+              </div>
+              <div className="logo-half logo-half-bottom" ref={bottomHalfRef}>
+                {renderForeground()}
+              </div>
+              <div className="slash-seam" ref={seamRef} />
+              <div className="slash-beam" ref={beamRef} />
             </div>
-            <div
-              className={`logo-half logo-half-bottom ${isSliced ? "is-sliced" : ""}`}
-              ref={bottomHalfRef}
-              style={{ opacity: isSliced ? undefined : 0 }}
-            >
-              {renderForeground()}
-            </div>
-            <div className="slash-seam" ref={seamRef} />
-            <div className="slash-beam" ref={beamRef} />
+          </div>
+
+          <canvas id="slash-sparks-canvas" ref={sparksCanvasRef} aria-hidden="true" />
+          <div className="katana-flash" ref={flashRef} aria-hidden="true" />
+
+          <div className="scroll-cue" ref={cueRef}>
+            <span>{props.scrollCueText || 'SCROLL TO UNSHEATHE'}</span>
+            <div className="scroll-cue-line" />
           </div>
         </div>
-
-        <canvas className="slash-dust-canvas" ref={fxCanvasRef} />
-        <div className="katana-flash" ref={flashRef} />
-
-        <div className="scroll-cue" ref={cueRef}>
-          <span>{props.scrollCueText || "SCROLL TO UNSHEATHE"}</span>
-          <div className="scroll-cue-line" />
-        </div>
-      </div>
-    </section>
+      </section>
+      {renderMarquee()}
+    </>
   );
 };

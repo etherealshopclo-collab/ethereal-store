@@ -234,7 +234,7 @@ export interface PageSection {
   faqItems?: { id: string; question: string; answer: string }[];
   customHtmlSafeText?: string;
   spacerHeightPx?: number;
-  // Scroll-driven "Slice, Split & Dust Disintegration" Hero configuration (backward-compatible JSON)
+  // Scroll-driven "Katana Split, Falling Ash & Marquee" Hero intro configuration (backward-compatible JSON)
   sliceAnimationEnabled?: boolean;
   frontMediaMode?: 'image' | 'text';
   frontImageUrl?: string;
@@ -243,14 +243,34 @@ export interface PageSection {
   frontLogoMaxWidthDesktop?: number;
   frontLogoMaxWidthMobile?: number;
   frontLogoOffsetY?: number;
+  heroLogoImageUrl?: string;
+  heroLogoAlt?: string;
+  heroLogoMaxWidthDesktop?: number;
+  heroLogoMaxWidthMobile?: number;
+  heroLogoOffsetY?: number;
+  katanaEnabled?: boolean;
+  katanaFlash?: boolean;
+  screenShake?: boolean;
+  sparkCount?: number;
+  splitDistanceVw?: number;
   revealBackgroundImageUrl?: string;
   revealBackgroundMobileImageUrl?: string;
   revealOverlayOpacity?: number;
+  revealBackgroundBlurPx?: number;
+  revealBackgroundParallax?: boolean;
   scrollCueText?: string;
   katanaFlashEnabled?: boolean;
   screenShakeEnabled?: boolean;
   dustIntensity?: 'low' | 'medium' | 'high';
   ambientAshEnabled?: boolean;
+  ashEnabled?: boolean;
+  ashCount?: number;
+  ashSpeed?: number;
+  ashWind?: number;
+  ashOpacity?: number;
+  marqueeEnabled?: boolean;
+  marqueeSpeedSeconds?: number;
+  marqueeItems?: string[];
 }
 
 export interface StorefrontPage {
