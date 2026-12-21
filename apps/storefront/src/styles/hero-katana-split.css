@@ -35,7 +35,7 @@
 .hero-stage {
   position: relative;
   --hero-visible-h: clamp(320px, 46dvh, 430px);
-  height: calc(var(--hero-visible-h) + 120px);
+  height: 240vh;
   width: 100%;
   background: #050505;
 }
@@ -55,7 +55,6 @@
 @media (max-width: 768px) {
   .hero-stage {
     --hero-visible-h: clamp(280px, 40dvh, 360px);
-    height: calc(var(--hero-visible-h) + 110px);
   }
 }
 
