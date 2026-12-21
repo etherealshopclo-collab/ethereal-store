@@ -36,9 +36,12 @@ export function ProductCard({ product }: ProductCardProps) {
         borderColor: bundle.theme.borderSubtle,
         borderRadius: `${bundle.theme.cardRadiusPx}px`,
       }}
-      className="border flex flex-col justify-between transition-colors duration-200 hover:border-[#52525B]"
+      className="border flex flex-col justify-between transition-[border-color,transform] duration-200 hover:border-[#52525B] active:border-[#71717A]"
     >
-      <Link to={`/product/${product.slug}`} className="block group">
+      <Link
+        to={`/product/${product.slug}`}
+        className="block group transition-[opacity,transform] duration-150 active:opacity-80 active:scale-[0.985]"
+      >
         <div
           style={{ backgroundColor: bundle.theme.bgProductStage }}
           className="relative aspect-square overflow-hidden"
@@ -73,7 +76,7 @@ export function ProductCard({ product }: ProductCardProps) {
         <Link
           to={`/product/${product.slug}`}
           style={{ fontFamily: bundle.theme.fontHeading, color: bundle.theme.textPrimary }}
-          className="text-base sm:text-lg font-medium tracking-wide hover:opacity-80 transition-opacity line-clamp-1"
+          className="text-base sm:text-lg font-medium tracking-wide hover:opacity-80 active:opacity-65 transition-opacity duration-150 line-clamp-1"
         >
           {product.name}
         </Link>

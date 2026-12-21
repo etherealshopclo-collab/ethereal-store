@@ -1,0 +1,163 @@
+/* =========================================================================
+   ETHEREAL Storefront — Motion & Transition System
+   GPU-accelerated CSS transitions only. Zero transform/filter/overflow on
+   the route transition wrapper so HeroKatanaSplit position: sticky holds.
+   ========================================================================= */
+
+/* 1. Two-phase route fade transition (opacity ONLY for sticky safety) */
+.eth-route-stage {
+  opacity: 1;
+  transition: opacity 320ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.eth-route-stage.is-fading-out {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+/* 2. Right-edge Sidebar Drawer (swipe left to open, swipe right to close) */
+.eth-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background-color: rgba(0, 0, 0, 0.7);
+  backdrop-filter: blur(2px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 320ms ease;
+}
+
+.eth-drawer-backdrop.is-open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.eth-drawer-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 60;
+  width: 18rem;
+  max-width: min(18rem, 88vw);
+  height: 100dvh;
+  background-color: #09090b;
+  border-left: 1px solid #27272a;
+  transform: translate3d(100%, 0, 0);
+  pointer-events: none;
+  will-change: transform;
+  transition: transform 340ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.eth-drawer-panel.is-open {
+  transform: translate3d(0, 0, 0);
+  pointer-events: auto;
+  transition: transform 380ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Subtle stagger/fade for drawer menu links */
+.eth-drawer-item {
+  opacity: 0;
+  transform: translate3d(10px, 0, 0);
+  transition:
+    opacity 180ms ease,
+    transform 180ms ease,
+    color 150ms ease;
+}
+
+.eth-drawer-panel.is-open .eth-drawer-item {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  transition:
+    opacity 260ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 260ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 150ms ease;
+}
+
+.eth-drawer-panel.is-open .eth-drawer-item:nth-child(1) { transition-delay: 45ms; }
+.eth-drawer-panel.is-open .eth-drawer-item:nth-child(2) { transition-delay: 70ms; }
+.eth-drawer-panel.is-open .eth-drawer-item:nth-child(3) { transition-delay: 95ms; }
+.eth-drawer-panel.is-open .eth-drawer-item:nth-child(4) { transition-delay: 120ms; }
+.eth-drawer-panel.is-open .eth-drawer-item:nth-child(5) { transition-delay: 145ms; }
+.eth-drawer-panel.is-open .eth-drawer-item:nth-child(6) { transition-delay: 170ms; }
+.eth-drawer-panel.is-open .eth-drawer-item:nth-child(7) { transition-delay: 195ms; }
+.eth-drawer-panel.is-open .eth-drawer-item:nth-child(8) { transition-delay: 220ms; }
+.eth-drawer-panel.is-open .eth-drawer-item:nth-child(9) { transition-delay: 245ms; }
+.eth-drawer-panel.is-open .eth-drawer-item:nth-child(10) { transition-delay: 270ms; }
+
+/* 3. Smooth inline header search bar collapse */
+.eth-search-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    grid-template-rows 260ms cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 200ms ease;
+}
+
+.eth-search-collapse.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+  transition:
+    grid-template-rows 300ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 240ms ease;
+}
+
+.eth-search-collapse-inner {
+  overflow: hidden;
+  border-top: 1px solid transparent;
+  transition: border-color 220ms ease;
+}
+
+.eth-search-collapse.is-open .eth-search-collapse-inner {
+  border-top-color: #27272a;
+}
+
+/* 4. Product detail content reveal & gallery crossfade */
+@keyframes ethPdpFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.eth-pdp-fade {
+  animation: ethPdpFadeIn 280ms ease-out both;
+}
+
+.eth-pdp-image-layer {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms ease;
+}
+
+.eth-pdp-image-layer.is-active {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* 5. Respect reduced motion globally for all storefront transitions */
+@media (prefers-reduced-motion: reduce) {
+  .eth-route-stage,
+  .eth-route-stage.is-fading-out,
+  .eth-drawer-backdrop,
+  .eth-drawer-panel,
+  .eth-drawer-item,
+  .eth-search-collapse,
+  .eth-pdp-image-layer {
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+  }
+
+  .eth-pdp-fade {
+    animation: none !important;
+    opacity: 1 !important;
+  }
+}

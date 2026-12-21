@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ChevronDown,
@@ -23,6 +23,8 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
   const [searchText, setSearchText] = useState('');
   const [newsletterEmail, setNewsletterEmail] = useState('');
   const [newsletterStatus, setNewsletterStatus] = useState<string | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
 
   const faviconUrl = resolveMediaUrl(bundle.header.faviconMediaId, false);
   const customDesktopLogo =
@@ -44,6 +46,30 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
     }
     link.href = faviconUrl;
   }, [faviconUrl]);
+
+  useEffect(() => {
+    if (!menuOpen && !searchOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (menuOpen) setMenuOpen(false);
+        if (searchOpen) setSearchOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [menuOpen, searchOpen]);
+
+  useEffect(() => {
+    if (menuOpen) {
+      window.setTimeout(() => drawerCloseRef.current?.focus({ preventScroll: true }), 60);
+    }
+  }, [menuOpen]);
+
+  useEffect(() => {
+    if (searchOpen) {
+      window.setTimeout(() => searchInputRef.current?.focus({ preventScroll: true }), 60);
+    }
+  }, [searchOpen]);
 
   const handleSearchSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -236,18 +262,22 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
           </div>
         </div>
 
-        {/* Inline Search Bar */}
-        {searchOpen && (
-          <div className="border-t border-[#27272A] bg-[#09090B] px-4 py-3">
+        {/* Smooth Inline Search Bar */}
+        <div
+          className={`eth-search-collapse bg-[#09090B]${searchOpen ? ' is-open' : ''}`}
+          aria-hidden={!searchOpen}
+          inert={!searchOpen}
+        >
+          <div className="eth-search-collapse-inner px-4">
             <form
               onSubmit={handleSearchSubmit}
               style={{ maxWidth: `${bundle.theme.contentMaxWidthPx}px` }}
-              className="mx-auto flex items-center gap-3"
+              className="mx-auto py-3 flex items-center gap-3"
             >
               <Search className="w-4 h-4 text-[#A1A1AA] shrink-0" aria-hidden="true" />
               <input
+                ref={searchInputRef}
                 type="search"
-                autoFocus
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
                 placeholder={t('nav.searchPlaceholder', 'Search graphic tees...')}
@@ -255,7 +285,7 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
               />
               <button
                 type="submit"
-                className="px-4 py-1.5 text-xs uppercase tracking-wider border border-[#52525B] text-white hover:bg-white hover:text-black transition-colors"
+                className="px-4 py-1.5 text-xs uppercase tracking-wider border border-[#52525B] text-white hover:bg-white hover:text-black transition-colors cursor-pointer"
               >
                 Search
               </button>
@@ -263,89 +293,92 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
                 type="button"
                 onClick={() => setSearchOpen(false)}
                 aria-label="Close search"
-                className="p-1 text-[#A1A1AA] hover:text-white"
+                className="p-1 text-[#A1A1AA] hover:text-white transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </form>
           </div>
-        )}
+        </div>
       </header>
 
-      {/* Slide-out Navigation Drawer */}
-      {menuOpen && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/70 backdrop-blur-[2px]"
-          onClick={() => setMenuOpen(false)}
-        >
-          <aside
-            className="w-72 bg-[#09090B] border-l border-[#27272A] h-full p-6 flex flex-col justify-between"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="space-y-6">
-              <div className="flex items-center justify-between border-b border-[#27272A] pb-4">
-                <span style={{ fontFamily: bundle.theme.fontHeading }} className="tracking-[0.16em] text-lg">
-                  {t('brand.name', 'ETHEREAL')}
-                </span>
-                <button
-                  type="button"
+      {/* Permanently Mounted Backdrop & Right-Edge Navigation Drawer */}
+      <div
+        className={`eth-drawer-backdrop${menuOpen ? ' is-open' : ''}`}
+        aria-hidden={!menuOpen}
+        onClick={() => setMenuOpen(false)}
+      />
+      <aside
+        role="dialog"
+        aria-modal={menuOpen ? true : undefined}
+        aria-label="Navigation menu"
+        aria-hidden={!menuOpen}
+        inert={!menuOpen}
+        className={`eth-drawer-panel p-6 flex flex-col justify-between${menuOpen ? ' is-open' : ''}`}
+      >
+        <div className="space-y-6">
+          <div className="flex items-center justify-between border-b border-[#27272A] pb-4">
+            <span style={{ fontFamily: bundle.theme.fontHeading }} className="tracking-[0.16em] text-lg">
+              {t('brand.name', 'ETHEREAL')}
+            </span>
+            <button
+              ref={drawerCloseRef}
+              type="button"
+              onClick={() => setMenuOpen(false)}
+              aria-label="Close menu"
+              className="p-1.5 text-[#A1A1AA] hover:text-white transition-colors cursor-pointer"
+            >
+              <X className="w-5 h-5" aria-hidden="true" />
+            </button>
+          </div>
+
+          <nav className="flex flex-col gap-3 text-sm">
+            <Link to="/" onClick={() => setMenuOpen(false)} className="eth-drawer-item py-1.5 text-[#E4E4E7] hover:text-white">
+              Home
+            </Link>
+            {bundle.header.navLinks
+              .filter((l) => l.visible)
+              .map((link) => (
+                <Link
+                  key={link.id}
+                  to={link.href}
                   onClick={() => setMenuOpen(false)}
-                  aria-label="Close menu"
-                  className="p-1.5 text-[#A1A1AA] hover:text-white"
+                  className="eth-drawer-item py-1.5 text-[#E4E4E7] hover:text-white"
                 >
-                  <X className="w-5 h-5" aria-hidden="true" />
-                </button>
-              </div>
+                  {link.label}
+                </Link>
+              ))}
+            <Link to="/track-order" onClick={() => setMenuOpen(false)} className="eth-drawer-item py-1.5 text-[#E4E4E7] hover:text-white">
+              {t('nav.trackOrder', 'Track Order')}
+            </Link>
+            <Link to="/faq" onClick={() => setMenuOpen(false)} className="eth-drawer-item py-1.5 text-[#E4E4E7] hover:text-white">
+              {t('nav.faq', 'FAQ')}
+            </Link>
+            <Link to="/cart" onClick={() => setMenuOpen(false)} className="eth-drawer-item py-1.5 text-[#E4E4E7] hover:text-white">
+              Cart ({cartCount})
+            </Link>
+          </nav>
 
-              <nav className="flex flex-col gap-3 text-sm">
-                <Link to="/" onClick={() => setMenuOpen(false)} className="py-1.5 text-[#E4E4E7] hover:text-white">
-                  Home
-                </Link>
-                {bundle.header.navLinks
-                  .filter((l) => l.visible)
-                  .map((link) => (
-                    <Link
-                      key={link.id}
-                      to={link.href}
-                      onClick={() => setMenuOpen(false)}
-                      className="py-1.5 text-[#E4E4E7] hover:text-white"
-                    >
-                      {link.label}
-                    </Link>
-                  ))}
-                <Link to="/track-order" onClick={() => setMenuOpen(false)} className="py-1.5 text-[#E4E4E7] hover:text-white">
-                  {t('nav.trackOrder', 'Track Order')}
-                </Link>
-                <Link to="/faq" onClick={() => setMenuOpen(false)} className="py-1.5 text-[#E4E4E7] hover:text-white">
-                  {t('nav.faq', 'FAQ')}
-                </Link>
-                <Link to="/cart" onClick={() => setMenuOpen(false)} className="py-1.5 text-[#E4E4E7] hover:text-white">
-                  Cart ({cartCount})
-                </Link>
-              </nav>
-
-              <div className="border-t border-[#27272A] pt-4 flex flex-col gap-2 text-xs text-[#A1A1AA]">
-                <Link to="/shipping-policy" onClick={() => setMenuOpen(false)} className="hover:text-white">
-                  Shipping Policy
-                </Link>
-                <Link to="/returns-policy" onClick={() => setMenuOpen(false)} className="hover:text-white">
-                  Returns &amp; Exchange Policy
-                </Link>
-                <Link to="/privacy-policy" onClick={() => setMenuOpen(false)} className="hover:text-white">
-                  Privacy Policy
-                </Link>
-                <Link to="/terms" onClick={() => setMenuOpen(false)} className="hover:text-white">
-                  Terms &amp; Conditions
-                </Link>
-              </div>
-            </div>
-
-            <div className="text-xs text-[#71717A] border-t border-[#27272A] pt-4">
-              {bundle.storeMeta.location} · {bundle.storeMeta.instagramHandle}
-            </div>
-          </aside>
+          <div className="border-t border-[#27272A] pt-4 flex flex-col gap-2 text-xs text-[#A1A1AA]">
+            <Link to="/shipping-policy" onClick={() => setMenuOpen(false)} className="eth-drawer-item hover:text-white">
+              Shipping Policy
+            </Link>
+            <Link to="/returns-policy" onClick={() => setMenuOpen(false)} className="eth-drawer-item hover:text-white">
+              Returns &amp; Exchange Policy
+            </Link>
+            <Link to="/privacy-policy" onClick={() => setMenuOpen(false)} className="eth-drawer-item hover:text-white">
+              Privacy Policy
+            </Link>
+            <Link to="/terms" onClick={() => setMenuOpen(false)} className="eth-drawer-item hover:text-white">
+              Terms &amp; Conditions
+            </Link>
+          </div>
         </div>
-      )}
+
+        <div className="eth-drawer-item text-xs text-[#71717A] border-t border-[#27272A] pt-4">
+          {bundle.storeMeta.location} · {bundle.storeMeta.instagramHandle}
+        </div>
+      </aside>
 
       {/* Page Body */}
       <main className="flex-1">{children}</main>

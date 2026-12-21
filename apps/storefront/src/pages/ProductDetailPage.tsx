@@ -182,8 +182,9 @@ export function ProductDetailPage() {
       )}
 
       <div
+        key={product.id}
         style={{ maxWidth: `${bundle.theme.contentMaxWidthPx}px` }}
-        className="relative z-10 mx-auto px-4 sm:px-8 pt-10 pb-16 space-y-5"
+        className="eth-pdp-fade relative z-10 mx-auto px-4 sm:px-8 pt-10 pb-16 space-y-5"
       >
         {/* Breadcrumb matching PDP reference */}
         <nav aria-label="Breadcrumb" className="text-xs sm:text-sm text-[#A1A1AA]">
@@ -202,14 +203,34 @@ export function ProductDetailPage() {
         <div className="border border-[#27272A] bg-[#0B0B0D]/95 p-5 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10">
           {/* Left Gallery */}
           <div className="lg:col-span-6 space-y-4">
-            <div className="aspect-square bg-[#18181C] border border-[#27272A] overflow-hidden">
-              <MediaImage
-                src={mainImage?.url}
-                alt={mainImage?.altText || product.name}
-                focalPoint={mainImage?.focalPoint}
-                fallbackLabel={product.name}
-                className="w-full h-full object-cover"
-              />
+            <div className="relative aspect-square bg-[#18181C] border border-[#27272A] overflow-hidden">
+              {images.length > 0 ? (
+                images.map((img, idx) => {
+                  const isActive = idx === activeImageIdx || (idx === 0 && !mainImage);
+                  return (
+                    <div
+                      key={img.id}
+                      aria-hidden={!isActive}
+                      className={`eth-pdp-image-layer${isActive ? ' is-active' : ''}`}
+                    >
+                      <MediaImage
+                        src={img.url}
+                        alt={img.altText || product.name}
+                        focalPoint={img.focalPoint}
+                        fallbackLabel={product.name}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  );
+                })
+              ) : (
+                <MediaImage
+                  src={undefined}
+                  alt={product.name}
+                  fallbackLabel={product.name}
+                  className="w-full h-full object-cover"
+                />
+              )}
             </div>
 
             {images.length > 1 && (

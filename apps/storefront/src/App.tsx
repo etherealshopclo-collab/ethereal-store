@@ -1,5 +1,5 @@
-import { Component, type ErrorInfo, type ReactNode } from 'react';
-import { Route, Routes } from 'react-router-dom';
+import { Component, useCallback, useEffect, useRef, useState, type ErrorInfo, type ReactNode, type TransitionEvent } from 'react';
+import { Route, Routes, useLocation, type Location } from 'react-router-dom';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { StorefrontLayout } from './components/StorefrontLayout';
 import { HomePage } from './pages/HomePage';
@@ -18,8 +18,148 @@ import {
   PolicyPage,
 } from './pages/ContentPages';
 
+type TransitionStage = 'idle' | 'fading-out' | 'fading-in';
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function getRouteKey(loc: Location): string {
+  return `${loc.pathname}${loc.search}`;
+}
+
+function scrollForLocation(loc: Location) {
+  if (typeof window === 'undefined') return;
+  if (loc.hash) {
+    const id = decodeURIComponent(loc.hash.slice(1));
+    window.requestAnimationFrame(() => {
+      const target = document.getElementById(id);
+      if (target) {
+        target.scrollIntoView({ behavior: 'auto' });
+      }
+    });
+    return;
+  }
+  window.scrollTo({ top: 0, behavior: 'auto' });
+}
+
 function StorefrontRoutes() {
   const { bundle, isPreviewMode } = useStore();
+  const location = useLocation();
+
+  const [displayLocation, setDisplayLocation] = useState<Location>(location);
+  const [transitionStage, setTransitionStage] = useState<TransitionStage>('idle');
+
+  const pendingLocationRef = useRef<Location>(location);
+  const stageRef = useRef<TransitionStage>('idle');
+  const fadeOutTimerRef = useRef<number | null>(null);
+  const fadeInTimerRef = useRef<number | null>(null);
+  const rafRef = useRef<number | null>(null);
+
+  stageRef.current = transitionStage;
+
+  const clearTimers = useCallback(() => {
+    if (fadeOutTimerRef.current !== null) {
+      window.clearTimeout(fadeOutTimerRef.current);
+      fadeOutTimerRef.current = null;
+    }
+    if (fadeInTimerRef.current !== null) {
+      window.clearTimeout(fadeInTimerRef.current);
+      fadeInTimerRef.current = null;
+    }
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  }, []);
+
+  const commitLocationSwap = useCallback(() => {
+    if (fadeOutTimerRef.current !== null) {
+      window.clearTimeout(fadeOutTimerRef.current);
+      fadeOutTimerRef.current = null;
+    }
+    if (stageRef.current !== 'fading-out') return;
+
+    const nextLoc = pendingLocationRef.current;
+    setDisplayLocation(nextLoc);
+    scrollForLocation(nextLoc);
+
+    // Wait for React to paint the newly swapped page at opacity: 0 before fading in.
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+    }
+    rafRef.current = window.requestAnimationFrame(() => {
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        setTransitionStage('fading-in');
+        if (fadeInTimerRef.current !== null) {
+          window.clearTimeout(fadeInTimerRef.current);
+        }
+        fadeInTimerRef.current = window.setTimeout(() => {
+          fadeInTimerRef.current = null;
+          setTransitionStage((current) => (current === 'fading-in' ? 'idle' : current));
+        }, 380);
+      });
+    });
+  }, []);
+
+  useEffect(() => {
+    const nextKey = getRouteKey(location);
+    const currentKey = getRouteKey(displayLocation);
+
+    if (nextKey === currentKey) {
+      pendingLocationRef.current = location;
+      if (location.hash !== displayLocation.hash) {
+        setDisplayLocation(location);
+        scrollForLocation(location);
+      }
+      return;
+    }
+
+    pendingLocationRef.current = location;
+
+    if (prefersReducedMotion()) {
+      clearTimers();
+      setDisplayLocation(location);
+      setTransitionStage('idle');
+      scrollForLocation(location);
+      return;
+    }
+
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (fadeInTimerRef.current !== null) {
+      window.clearTimeout(fadeInTimerRef.current);
+      fadeInTimerRef.current = null;
+    }
+
+    setTransitionStage('fading-out');
+
+    if (fadeOutTimerRef.current !== null) {
+      window.clearTimeout(fadeOutTimerRef.current);
+    }
+    fadeOutTimerRef.current = window.setTimeout(commitLocationSwap, 210);
+  }, [location, displayLocation, clearTimers, commitLocationSwap]);
+
+  useEffect(() => clearTimers, [clearTimers]);
+
+  const handleStageTransitionEnd = (e: TransitionEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget || e.propertyName !== 'opacity') return;
+    if (stageRef.current === 'fading-out') {
+      commitLocationSwap();
+    } else if (stageRef.current === 'fading-in') {
+      if (fadeInTimerRef.current !== null) {
+        window.clearTimeout(fadeInTimerRef.current);
+        fadeInTimerRef.current = null;
+      }
+      setTransitionStage('idle');
+    }
+  };
 
   if (bundle.featureFlags.maintenanceMode && !isPreviewMode) {
     return <MaintenancePage />;
@@ -27,60 +167,66 @@ function StorefrontRoutes() {
 
   return (
     <StorefrontLayout>
-      <Routes>
-        <Route path="/" element={<HomePage />} />
-        <Route path="/shop" element={<ShopPage />} />
-        <Route path="/product/:slug" element={<ProductDetailPage />} />
-        <Route path="/cart" element={<CartPage />} />
-        <Route path="/checkout" element={<CheckoutPage />} />
-        <Route path="/order-confirmed/:orderNumber" element={<OrderConfirmationPage />} />
-        <Route path="/track-order" element={<OrderTrackingPage />} />
-        <Route path="/about" element={<AboutPage />} />
-        <Route path="/contact" element={<ContactPage />} />
-        <Route path="/faq" element={<FaqPage />} />
-        <Route
-          path="/shipping-policy"
-          element={
-            <PolicyPage
-              titleKey="policies.shippingTitle"
-              bodyKey="policies.shippingBody"
-              defaultTitle="Shipping Policy"
-            />
-          }
-        />
-        <Route
-          path="/returns-policy"
-          element={
-            <PolicyPage
-              titleKey="policies.returnsTitle"
-              bodyKey="policies.returnsBody"
-              defaultTitle="Returns & Exchange Policy"
-            />
-          }
-        />
-        <Route
-          path="/privacy-policy"
-          element={
-            <PolicyPage
-              titleKey="policies.privacyTitle"
-              bodyKey="policies.privacyBody"
-              defaultTitle="Privacy Policy"
-            />
-          }
-        />
-        <Route
-          path="/terms"
-          element={
-            <PolicyPage
-              titleKey="policies.termsTitle"
-              bodyKey="policies.termsBody"
-              defaultTitle="Terms & Conditions"
-            />
-          }
-        />
-        <Route path="/:slug" element={<CustomOrNotFoundPage />} />
-        <Route path="*" element={<CustomOrNotFoundPage />} />
-      </Routes>
+      <div
+        className={`eth-route-stage${transitionStage === 'fading-out' ? ' is-fading-out' : ''}`}
+        data-route-stage={transitionStage}
+        onTransitionEnd={handleStageTransitionEnd}
+      >
+        <Routes location={displayLocation}>
+          <Route path="/" element={<HomePage />} />
+          <Route path="/shop" element={<ShopPage />} />
+          <Route path="/product/:slug" element={<ProductDetailPage />} />
+          <Route path="/cart" element={<CartPage />} />
+          <Route path="/checkout" element={<CheckoutPage />} />
+          <Route path="/order-confirmed/:orderNumber" element={<OrderConfirmationPage />} />
+          <Route path="/track-order" element={<OrderTrackingPage />} />
+          <Route path="/about" element={<AboutPage />} />
+          <Route path="/contact" element={<ContactPage />} />
+          <Route path="/faq" element={<FaqPage />} />
+          <Route
+            path="/shipping-policy"
+            element={
+              <PolicyPage
+                titleKey="policies.shippingTitle"
+                bodyKey="policies.shippingBody"
+                defaultTitle="Shipping Policy"
+              />
+            }
+          />
+          <Route
+            path="/returns-policy"
+            element={
+              <PolicyPage
+                titleKey="policies.returnsTitle"
+                bodyKey="policies.returnsBody"
+                defaultTitle="Returns & Exchange Policy"
+              />
+            }
+          />
+          <Route
+            path="/privacy-policy"
+            element={
+              <PolicyPage
+                titleKey="policies.privacyTitle"
+                bodyKey="policies.privacyBody"
+                defaultTitle="Privacy Policy"
+              />
+            }
+          />
+          <Route
+            path="/terms"
+            element={
+              <PolicyPage
+                titleKey="policies.termsTitle"
+                bodyKey="policies.termsBody"
+                defaultTitle="Terms & Conditions"
+              />
+            }
+          />
+          <Route path="/:slug" element={<CustomOrNotFoundPage />} />
+          <Route path="*" element={<CustomOrNotFoundPage />} />
+        </Routes>
+      </div>
     </StorefrontLayout>
   );
 }
