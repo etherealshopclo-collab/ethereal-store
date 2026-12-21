@@ -27,7 +27,7 @@ import {
   type StorefrontPage,
 } from '@ethereal/shared';
 import { adminFetch, buildStorefrontUrl } from '../api';
-import { MediaPickerModal } from '../components/MediaPickerModal';
+import { MediaPickerModal, type AdminMediaRow } from '../components/MediaPickerModal';
 
 type BuilderMode = 'builder' | 'header_footer' | 'pages_content' | 'seo';
 
@@ -78,6 +78,7 @@ interface MediaPickerTarget {
   label: string;
   selectedId?: string | null;
   onSelect: (mediaId: string) => void;
+  onSelectAsset?: (asset: AdminMediaRow) => void;
 }
 
 export function VisualBuilderAndDesign({
@@ -324,6 +325,23 @@ export function VisualBuilderAndDesign({
       backgroundFit: 'cover',
       overlayOpacity: 0.45,
       spacerHeightPx: 48,
+      ...(type === 'hero'
+        ? {
+            sliceAnimationEnabled: true,
+            frontMediaMode: 'image' as const,
+            frontImageUrl: '',
+            frontImageAlt: 'ETHEREAL emblem',
+            frontText: 'ETHEREAL',
+            revealBackgroundImageUrl: '',
+            revealBackgroundMobileImageUrl: '',
+            revealOverlayOpacity: 0.58,
+            scrollCueText: 'SCROLL TO UNSHEATHE',
+            katanaFlashEnabled: true,
+            screenShakeEnabled: true,
+            dustIntensity: 'medium' as const,
+            ambientAshEnabled: true,
+          }
+        : {}),
     };
     updatePage(activePage.id, (p) => ({
       ...p,
@@ -1552,6 +1570,360 @@ export function VisualBuilderAndDesign({
                     </div>
                   </div>
 
+                  {/* Scroll-Driven Slice, Split & Dust Hero Controls */}
+                  {activeSection.type === 'hero' && (
+                    <div className="border border-[#3F3F46] bg-[#111114] p-3.5 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <p className="text-[11px] font-semibold uppercase tracking-wider text-white">
+                            Slice, Split &amp; Dust Hero
+                          </p>
+                          <p className="text-[10px] text-[#71717A]">
+                            Scroll-driven katana slash, split halves, ash dust &amp; reveal.
+                          </p>
+                        </div>
+                        <label className="flex items-center gap-1.5 text-[11px] text-[#EAEAEA] cursor-pointer shrink-0">
+                          <input
+                            type="checkbox"
+                            checked={activeSection.sliceAnimationEnabled !== false}
+                            onChange={(e) =>
+                              updateSection(activePage.id, activeSection.id, (s) => ({
+                                ...s,
+                                sliceAnimationEnabled: e.target.checked,
+                              }))
+                            }
+                          />
+                          Enabled
+                        </label>
+                      </div>
+
+                      {/* Front Focal Mode */}
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateSection(activePage.id, activeSection.id, (s) => ({
+                              ...s,
+                              frontMediaMode: 'image',
+                            }))
+                          }
+                          className={`h-8 text-[11px] uppercase tracking-wider border cursor-pointer ${
+                            (activeSection.frontMediaMode || 'image') === 'image'
+                              ? 'border-white bg-[#18181C] text-white'
+                              : 'border-[#27272A] bg-[#050505] text-[#A1A1AA] hover:text-white'
+                          }`}
+                        >
+                          Front Image
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateSection(activePage.id, activeSection.id, (s) => ({
+                              ...s,
+                              frontMediaMode: 'text',
+                            }))
+                          }
+                          className={`h-8 text-[11px] uppercase tracking-wider border cursor-pointer ${
+                            activeSection.frontMediaMode === 'text'
+                              ? 'border-white bg-[#18181C] text-white'
+                              : 'border-[#27272A] bg-[#050505] text-[#A1A1AA] hover:text-white'
+                          }`}
+                        >
+                          Display Text
+                        </button>
+                      </div>
+
+                      {/* Front Image Picker & Alt */}
+                      {(activeSection.frontMediaMode || 'image') === 'image' ? (
+                        <div className="space-y-2">
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setMediaTarget({
+                                  label: 'Hero Front Focal Image (Cloudinary)',
+                                  selectedId: activeSection.foregroundMediaId,
+                                  onSelect: (id) =>
+                                    updateSection(activePage.id, activeSection.id, (s) => ({
+                                      ...s,
+                                      foregroundMediaId: id,
+                                    })),
+                                  onSelectAsset: (asset) =>
+                                    updateSection(activePage.id, activeSection.id, (s) => ({
+                                      ...s,
+                                      foregroundMediaId: asset.id,
+                                      frontImageUrl: asset.url,
+                                      frontImageAlt: s.frontImageAlt || asset.alt_text || 'ETHEREAL emblem',
+                                    })),
+                                })
+                              }
+                              className="flex-1 h-8 px-2.5 border border-[#3F3F46] text-[11px] text-[#D4D4D8] hover:border-white inline-flex items-center gap-1.5 truncate cursor-pointer"
+                            >
+                              <Upload className="w-3 h-3 shrink-0" />
+                              <span className="truncate">
+                                {activeSection.frontImageUrl
+                                  ? 'Replace Front Image'
+                                  : 'Choose Front Image (Cloudinary)'}
+                              </span>
+                            </button>
+                            {activeSection.frontImageUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateSection(activePage.id, activeSection.id, (s) => ({
+                                    ...s,
+                                    frontImageUrl: '',
+                                  }))
+                                }
+                                className="h-8 px-2 border border-[#27272A] text-[10px] text-[#A1A1AA] hover:text-white cursor-pointer"
+                              >
+                                Clear
+                              </button>
+                            )}
+                          </div>
+                          <input
+                            type="text"
+                            placeholder="Front image URL (optional override, Cloudinary auto-optimized)"
+                            value={activeSection.frontImageUrl || ''}
+                            onChange={(e) =>
+                              updateSection(activePage.id, activeSection.id, (s) => ({
+                                ...s,
+                                frontImageUrl: e.target.value,
+                              }))
+                            }
+                            className="w-full h-8 px-2 bg-[#050505] border border-[#27272A] text-[11px] text-white"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Front image alt text"
+                            value={activeSection.frontImageAlt || ''}
+                            onChange={(e) =>
+                              updateSection(activePage.id, activeSection.id, (s) => ({
+                                ...s,
+                                frontImageAlt: e.target.value,
+                              }))
+                            }
+                            className="w-full h-8 px-2 bg-[#050505] border border-[#27272A] text-[11px] text-white"
+                          />
+                        </div>
+                      ) : (
+                        <div>
+                          <label className="block text-[10px] text-[#A1A1AA] mb-1">
+                            Sliceable Display Text (Cinzel)
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="ETHEREAL"
+                            value={activeSection.frontText ?? 'ETHEREAL'}
+                            onChange={(e) =>
+                              updateSection(activePage.id, activeSection.id, (s) => ({
+                                ...s,
+                                frontText: e.target.value,
+                              }))
+                            }
+                            className="w-full h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white tracking-widest uppercase"
+                          />
+                        </div>
+                      )}
+
+                      {/* Reveal Background Image (Desktop & Mobile) */}
+                      <div className="space-y-2 pt-2 border-t border-[#27272A]">
+                        <p className="text-[10px] uppercase tracking-wider text-[#A1A1AA]">
+                          Reveal Background Image (Larger Backdrop)
+                        </p>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setMediaTarget({
+                                  label: 'Hero Reveal Background (Desktop)',
+                                  selectedId: activeSection.backgroundMediaId,
+                                  onSelect: (id) =>
+                                    updateSection(activePage.id, activeSection.id, (s) => ({
+                                      ...s,
+                                      backgroundMediaId: id,
+                                    })),
+                                  onSelectAsset: (asset) =>
+                                    updateSection(activePage.id, activeSection.id, (s) => ({
+                                      ...s,
+                                      backgroundMediaId: asset.id,
+                                      revealBackgroundImageUrl: asset.url,
+                                    })),
+                                })
+                              }
+                              className="flex-1 h-8 px-2 border border-[#3F3F46] text-[11px] text-[#D4D4D8] hover:border-white inline-flex items-center gap-1 truncate cursor-pointer"
+                            >
+                              <Upload className="w-3 h-3 shrink-0" />
+                              <span className="truncate">
+                                {activeSection.revealBackgroundImageUrl ? 'Desktop Reveal ✓' : 'Desktop Reveal'}
+                              </span>
+                            </button>
+                            {activeSection.revealBackgroundImageUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateSection(activePage.id, activeSection.id, (s) => ({
+                                    ...s,
+                                    revealBackgroundImageUrl: '',
+                                  }))
+                                }
+                                className="h-8 px-1.5 border border-[#27272A] text-[10px] text-[#A1A1AA] hover:text-white cursor-pointer"
+                                title="Clear desktop reveal image"
+                              >
+                                ×
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setMediaTarget({
+                                  label: 'Hero Reveal Background (Mobile)',
+                                  selectedId: activeSection.backgroundMobileMediaId,
+                                  onSelect: (id) =>
+                                    updateSection(activePage.id, activeSection.id, (s) => ({
+                                      ...s,
+                                      backgroundMobileMediaId: id,
+                                    })),
+                                  onSelectAsset: (asset) =>
+                                    updateSection(activePage.id, activeSection.id, (s) => ({
+                                      ...s,
+                                      backgroundMobileMediaId: asset.id,
+                                      revealBackgroundMobileImageUrl: asset.url,
+                                    })),
+                                })
+                              }
+                              className="flex-1 h-8 px-2 border border-[#3F3F46] text-[11px] text-[#D4D4D8] hover:border-white inline-flex items-center gap-1 truncate cursor-pointer"
+                            >
+                              <Upload className="w-3 h-3 shrink-0" />
+                              <span className="truncate">
+                                {activeSection.revealBackgroundMobileImageUrl ? 'Mobile Reveal ✓' : 'Mobile Reveal'}
+                              </span>
+                            </button>
+                            {activeSection.revealBackgroundMobileImageUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateSection(activePage.id, activeSection.id, (s) => ({
+                                    ...s,
+                                    revealBackgroundMobileImageUrl: '',
+                                  }))
+                                }
+                                className="h-8 px-1.5 border border-[#27272A] text-[10px] text-[#A1A1AA] hover:text-white cursor-pointer"
+                                title="Clear mobile reveal image"
+                              >
+                                ×
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] mb-1">
+                            <span>Reveal Scrim Darkness</span>
+                            <span className="font-mono text-white">
+                              {(activeSection.revealOverlayOpacity ?? 0.58).toFixed(2)}
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={0.9}
+                            step={0.02}
+                            value={activeSection.revealOverlayOpacity ?? 0.58}
+                            onChange={(e) =>
+                              updateSection(activePage.id, activeSection.id, (s) => ({
+                                ...s,
+                                revealOverlayOpacity: Number(e.target.value),
+                              }))
+                            }
+                            className="w-full accent-white cursor-pointer"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Cue Text & Motion Intensity */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-[#27272A]">
+                        <div>
+                          <label className="block text-[10px] text-[#A1A1AA] mb-1">Scroll Cue Text</label>
+                          <input
+                            type="text"
+                            value={activeSection.scrollCueText ?? 'SCROLL TO UNSHEATHE'}
+                            onChange={(e) =>
+                              updateSection(activePage.id, activeSection.id, (s) => ({
+                                ...s,
+                                scrollCueText: e.target.value,
+                              }))
+                            }
+                            className="w-full h-8 px-2 bg-[#050505] border border-[#27272A] text-[11px] text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-[#A1A1AA] mb-1">Dust Intensity</label>
+                          <select
+                            value={activeSection.dustIntensity || 'medium'}
+                            onChange={(e) =>
+                              updateSection(activePage.id, activeSection.id, (s) => ({
+                                ...s,
+                                dustIntensity: e.target.value as 'low' | 'medium' | 'high',
+                              }))
+                            }
+                            className="w-full h-8 px-2 bg-[#050505] border border-[#27272A] text-[11px] text-white"
+                          >
+                            <option value="low">Low (Minimal)</option>
+                            <option value="medium">Medium (Balanced)</option>
+                            <option value="high">High (Dense Ash)</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      {/* Effect Toggles */}
+                      <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-[11px] text-[#D4D4D8] pt-1">
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={activeSection.katanaFlashEnabled !== false}
+                            onChange={(e) =>
+                              updateSection(activePage.id, activeSection.id, (s) => ({
+                                ...s,
+                                katanaFlashEnabled: e.target.checked,
+                              }))
+                            }
+                          />
+                          Katana Flash
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={activeSection.screenShakeEnabled !== false}
+                            onChange={(e) =>
+                              updateSection(activePage.id, activeSection.id, (s) => ({
+                                ...s,
+                                screenShakeEnabled: e.target.checked,
+                              }))
+                            }
+                          />
+                          Micro-Shake
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={activeSection.ambientAshEnabled !== false}
+                            onChange={(e) =>
+                              updateSection(activePage.id, activeSection.id, (s) => ({
+                                ...s,
+                                ambientAshEnabled: e.target.checked,
+                              }))
+                            }
+                          />
+                          Ambient Ash
+                        </label>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Featured Products Picker (Replaces/reorders any products dynamically) */}
                   {(activeSection.type === 'featured_products' ||
                     activeSection.type === 'product_collection' ||
@@ -1885,6 +2257,7 @@ export function VisualBuilderAndDesign({
               },
             }));
             mediaTarget.onSelect(asset.id);
+            mediaTarget.onSelectAsset?.(asset);
           }
         }}
       />

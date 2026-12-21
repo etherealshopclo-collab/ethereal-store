@@ -5,6 +5,7 @@ import type { PageSection } from '@ethereal/shared';
 import { API_BASE, useStore } from '../context/StoreContext';
 import { MediaImage } from './MediaImage';
 import { ProductCard } from './ProductCard';
+import { SliceHeroSection } from './SliceHeroSection';
 
 export function PageSectionRenderer({ section }: { section: PageSection }) {
   const { bundle, products, resolveMediaUrl } = useStore();
@@ -59,6 +60,9 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
   };
 
   if (section.type === 'hero') {
+    if (section.sliceAnimationEnabled !== false) {
+      return <SliceHeroSection section={section} />;
+    }
     return (
       <section
         className={`relative overflow-hidden ${visClasses}`}

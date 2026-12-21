@@ -234,6 +234,20 @@ export interface PageSection {
   faqItems?: { id: string; question: string; answer: string }[];
   customHtmlSafeText?: string;
   spacerHeightPx?: number;
+  // Scroll-driven "Slice, Split & Dust Disintegration" Hero configuration (backward-compatible JSON)
+  sliceAnimationEnabled?: boolean;
+  frontMediaMode?: 'image' | 'text';
+  frontImageUrl?: string;
+  frontImageAlt?: string;
+  frontText?: string;
+  revealBackgroundImageUrl?: string;
+  revealBackgroundMobileImageUrl?: string;
+  revealOverlayOpacity?: number;
+  scrollCueText?: string;
+  katanaFlashEnabled?: boolean;
+  screenShakeEnabled?: boolean;
+  dustIntensity?: 'low' | 'medium' | 'high';
+  ambientAshEnabled?: boolean;
 }
 
 export interface StorefrontPage {
