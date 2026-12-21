@@ -240,6 +240,9 @@ export interface PageSection {
   frontImageUrl?: string;
   frontImageAlt?: string;
   frontText?: string;
+  frontLogoMaxWidthDesktop?: number;
+  frontLogoMaxWidthMobile?: number;
+  frontLogoOffsetY?: number;
   revealBackgroundImageUrl?: string;
   revealBackgroundMobileImageUrl?: string;
   revealOverlayOpacity?: number;

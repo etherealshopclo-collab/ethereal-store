@@ -2,10 +2,10 @@ import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, ChevronDown } from 'lucide-react';
 import type { PageSection } from '@ethereal/shared';
-import { API_BASE, useStore } from '../context/StoreContext';
-import { MediaImage } from './MediaImage';
+import { API_BASE, resolveAssetUrl, useStore } from '../context/StoreContext';
+import { MediaImage, optimizeCloudinaryDeliveryUrl } from './MediaImage';
 import { ProductCard } from './ProductCard';
-import { SliceHeroSection } from './SliceHeroSection';
+import { HeroKatanaSplit } from './HeroKatanaSplit';
 
 export function PageSectionRenderer({ section }: { section: PageSection }) {
   const { bundle, products, resolveMediaUrl } = useStore();
@@ -60,87 +60,59 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
   };
 
   if (section.type === 'hero') {
-    if (section.sliceAnimationEnabled !== false) {
-      return <SliceHeroSection section={section} />;
-    }
+    const customFront = (section.frontImageUrl || '').trim();
+    const resolvedFrontRaw = customFront ? resolveAssetUrl(customFront) : fgUrl || '';
+    const resolvedFrontUrl = resolvedFrontRaw
+      ? optimizeCloudinaryDeliveryUrl(resolvedFrontRaw, 1200)
+      : '';
+
+    const customBgDesktop = (section.revealBackgroundImageUrl || '').trim();
+    const resolvedBgDesktopRaw = customBgDesktop
+      ? resolveAssetUrl(customBgDesktop)
+      : bgDesktop || '';
+    const resolvedBgDesktopUrl = resolvedBgDesktopRaw
+      ? optimizeCloudinaryDeliveryUrl(resolvedBgDesktopRaw, 1920)
+      : '';
+
+    const customBgMobile = (section.revealBackgroundMobileImageUrl || '').trim();
+    const resolvedBgMobileRaw = customBgMobile
+      ? resolveAssetUrl(customBgMobile)
+      : bgMobile && bgMobile !== bgDesktop
+      ? bgMobile
+      : '';
+    const resolvedBgMobileUrl = resolvedBgMobileRaw
+      ? optimizeCloudinaryDeliveryUrl(resolvedBgMobileRaw, 960)
+      : undefined;
+
+    const rawCta = (section.ctaLabel || 'SHOP NOW').trim();
+    const ctaText = rawCta.includes('→') ? rawCta : `${rawCta} →`;
+
     return (
-      <section
-        className={`relative overflow-hidden ${visClasses}`}
-        style={{
-          paddingTop: `${section.paddingTopPx ?? 56}px`,
-          paddingBottom: `${section.paddingBottomPx ?? 48}px`,
-        }}
-      >
-        {renderBackground()}
-        <div
-          style={{ maxWidth: `${bundle.theme.contentMaxWidthPx}px` }}
-          className="relative z-10 mx-auto px-4 sm:px-8 min-h-[380px] sm:min-h-[440px] flex items-center"
-        >
-          <div
-            className={`max-w-xl space-y-4 ${
-              section.textAlign === 'center'
-                ? 'mx-auto text-center items-center flex flex-col'
-                : 'text-left'
-            }`}
-          >
-            {fgUrl && (
-              <div className="w-12 h-12 sm:w-14 sm:h-14 mb-1">
-                <MediaImage
-                  src={fgUrl}
-                  alt={section.eyebrow || 'ETHEREAL emblem'}
-                  objectFit="contain"
-                  className="w-full h-full object-contain"
-                />
-              </div>
-            )}
-
-            {section.eyebrow && (
-              <p
-                style={{ fontFamily: bundle.theme.fontHeading }}
-                className="text-3xl sm:text-5xl tracking-[0.16em] uppercase text-white font-medium leading-none"
-              >
-                {section.eyebrow}
-              </p>
-            )}
-
-            {section.heading && (
-              <h1
-                style={{ fontFamily: bundle.theme.fontHeading }}
-                className="text-2xl sm:text-4xl tracking-[0.08em] uppercase text-[#F5F5F5] font-medium leading-[1.12] max-w-[16ch]"
-              >
-                {section.heading}
-              </h1>
-            )}
-
-            {section.subheading && (
-              <p
-                style={{ fontFamily: bundle.theme.fontHeading }}
-                className="text-base sm:text-lg text-[#D4D4D8]"
-              >
-                {section.subheading}
-              </p>
-            )}
-
-            {section.ctaLabel && (
-              <div className="pt-2">
-                <Link
-                  to={section.ctaHref || '/shop'}
-                  style={{
-                    borderColor: bundle.theme.btnOutlineBorder,
-                    color: bundle.theme.btnOutlineText,
-                    borderRadius: `${bundle.theme.buttonRadiusPx}px`,
-                    borderWidth: `${bundle.theme.buttonBorderWidthPx}px`,
-                  }}
-                  className="inline-flex items-center gap-2.5 h-10 px-6 text-xs tracking-[0.16em] uppercase font-medium bg-black/40 hover:bg-white hover:text-black transition-colors whitespace-nowrap"
-                >
-                  <span>{section.ctaLabel}</span>
-                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-                </Link>
-              </div>
-            )}
-          </div>
-        </div>
-      </section>
+      <div className={visClasses}>
+        <HeroKatanaSplit
+          sliceAnimationEnabled={section.sliceAnimationEnabled !== false}
+          frontMediaMode={section.frontMediaMode || 'image'}
+          frontImageUrl={resolvedFrontUrl}
+          frontImageAlt={section.frontImageAlt || section.eyebrow || 'ETHEREAL'}
+          frontText={section.frontText || section.eyebrow || 'ETHEREAL'}
+          frontLogoMaxWidthDesktop={section.frontLogoMaxWidthDesktop ?? 760}
+          frontLogoMaxWidthMobile={section.frontLogoMaxWidthMobile ?? 300}
+          frontLogoOffsetY={section.frontLogoOffsetY ?? 0}
+          revealBackgroundImageUrl={resolvedBgDesktopUrl}
+          revealBackgroundMobileImageUrl={resolvedBgMobileUrl}
+          revealOverlayOpacity={section.revealOverlayOpacity ?? 0.62}
+          scrollCueText={section.scrollCueText || 'SCROLL TO UNSHEATHE'}
+          katanaFlashEnabled={section.katanaFlashEnabled !== false}
+          screenShakeEnabled={section.screenShakeEnabled !== false}
+          dustIntensity={section.dustIntensity || 'medium'}
+          ambientAshEnabled={section.ambientAshEnabled !== false}
+          eyebrow={section.eyebrow || ''}
+          title={section.heading || ''}
+          subtitle={section.subheading || section.body || ''}
+          ctaText={ctaText}
+          ctaLink={section.ctaHref || '/shop'}
+        />
+      </div>
     );
   }
 

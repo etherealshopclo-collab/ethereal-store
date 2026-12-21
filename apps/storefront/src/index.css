@@ -1,9 +1,15 @@
 @import "tailwindcss";
 
+@theme {
+  --font-serif: "Cinzel", Georgia, serif;
+}
+
 @layer base {
-  html {
+  html,
+  body {
     background-color: var(--eth-bg-primary, #050505);
     color: var(--eth-text-primary, #f5f5f5);
     font-family: var(--eth-font-body, "Plus Jakarta Sans", system-ui, sans-serif);
+    overflow-x: clip;
   }
 }

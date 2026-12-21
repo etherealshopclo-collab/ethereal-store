@@ -332,9 +332,12 @@ export function VisualBuilderAndDesign({
             frontImageUrl: '',
             frontImageAlt: 'ETHEREAL emblem',
             frontText: 'ETHEREAL',
+            frontLogoMaxWidthDesktop: 760,
+            frontLogoMaxWidthMobile: 300,
+            frontLogoOffsetY: 0,
             revealBackgroundImageUrl: '',
             revealBackgroundMobileImageUrl: '',
-            revealOverlayOpacity: 0.58,
+            revealOverlayOpacity: 0.62,
             scrollCueText: 'SCROLL TO UNSHEATHE',
             katanaFlashEnabled: true,
             screenShakeEnabled: true,
@@ -1636,12 +1639,15 @@ export function VisualBuilderAndDesign({
                       {/* Front Image Picker & Alt */}
                       {(activeSection.frontMediaMode || 'image') === 'image' ? (
                         <div className="space-y-2">
+                          <p className="text-[10px] uppercase tracking-wider text-[#A1A1AA]">
+                            Hero Sliced Logo / Front Graphic
+                          </p>
                           <div className="flex items-center gap-2">
                             <button
                               type="button"
                               onClick={() =>
                                 setMediaTarget({
-                                  label: 'Hero Front Focal Image (Cloudinary)',
+                                  label: 'Hero Sliced Logo / Front Graphic (Cloudinary)',
                                   selectedId: activeSection.foregroundMediaId,
                                   onSelect: (id) =>
                                     updateSection(activePage.id, activeSection.id, (s) => ({
@@ -1662,24 +1668,25 @@ export function VisualBuilderAndDesign({
                               <Upload className="w-3 h-3 shrink-0" />
                               <span className="truncate">
                                 {activeSection.frontImageUrl
-                                  ? 'Replace Front Image'
-                                  : 'Choose Front Image (Cloudinary)'}
+                                  ? 'Replace Hero Sliced Logo'
+                                  : 'Choose Sliced Logo (Cloudinary)'}
                               </span>
                             </button>
-                            {activeSection.frontImageUrl && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateSection(activePage.id, activeSection.id, (s) => ({
-                                    ...s,
-                                    frontImageUrl: '',
-                                  }))
-                                }
-                                className="h-8 px-2 border border-[#27272A] text-[10px] text-[#A1A1AA] hover:text-white cursor-pointer"
-                              >
-                                Clear
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateSection(activePage.id, activeSection.id, (s) => ({
+                                  ...s,
+                                  foregroundMediaId: 'media-logo-star',
+                                  frontImageUrl: '',
+                                  frontImageAlt: 'ETHEREAL emblem',
+                                }))
+                              }
+                              className="h-8 px-2 border border-[#27272A] text-[10px] text-[#A1A1AA] hover:text-white cursor-pointer whitespace-nowrap"
+                              title="Use Default Brand Logo / Reset"
+                            >
+                              Reset
+                            </button>
                           </div>
                           <input
                             type="text"
@@ -1726,10 +1733,85 @@ export function VisualBuilderAndDesign({
                         </div>
                       )}
 
+                      {/* Responsive Logo Sizing & Vertical Alignment */}
+                      <div className="space-y-2 pt-2 border-t border-[#27272A]">
+                        <p className="text-[10px] uppercase tracking-wider text-[#A1A1AA]">
+                          Sliced Logo Size &amp; Vertical Alignment
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] mb-1">
+                              <span>Desktop Max Width</span>
+                              <span className="font-mono text-white">
+                                {activeSection.frontLogoMaxWidthDesktop ?? 760}px
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={280}
+                              max={960}
+                              step={10}
+                              value={activeSection.frontLogoMaxWidthDesktop ?? 760}
+                              onChange={(e) =>
+                                updateSection(activePage.id, activeSection.id, (s) => ({
+                                  ...s,
+                                  frontLogoMaxWidthDesktop: Number(e.target.value),
+                                }))
+                              }
+                              className="w-full accent-white cursor-pointer"
+                            />
+                          </div>
+                          <div>
+                            <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] mb-1">
+                              <span>Mobile Max Width</span>
+                              <span className="font-mono text-white">
+                                {activeSection.frontLogoMaxWidthMobile ?? 300}px
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={180}
+                              max={400}
+                              step={5}
+                              value={activeSection.frontLogoMaxWidthMobile ?? 300}
+                              onChange={(e) =>
+                                updateSection(activePage.id, activeSection.id, (s) => ({
+                                  ...s,
+                                  frontLogoMaxWidthMobile: Number(e.target.value),
+                                }))
+                              }
+                              className="w-full accent-white cursor-pointer"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] mb-1">
+                            <span>Logo Vertical Offset Y</span>
+                            <span className="font-mono text-white">
+                              {activeSection.frontLogoOffsetY ?? 0}px
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-120}
+                            max={120}
+                            step={2}
+                            value={activeSection.frontLogoOffsetY ?? 0}
+                            onChange={(e) =>
+                              updateSection(activePage.id, activeSection.id, (s) => ({
+                                ...s,
+                                frontLogoOffsetY: Number(e.target.value),
+                              }))
+                            }
+                            className="w-full accent-white cursor-pointer"
+                          />
+                        </div>
+                      </div>
+
                       {/* Reveal Background Image (Desktop & Mobile) */}
                       <div className="space-y-2 pt-2 border-t border-[#27272A]">
                         <p className="text-[10px] uppercase tracking-wider text-[#A1A1AA]">
-                          Reveal Background Image (Larger Backdrop)
+                          Revealed Background Image (Desktop &amp; Mobile Override)
                         </p>
                         <div className="grid grid-cols-2 gap-2">
                           <div className="flex items-center gap-1">
@@ -1737,7 +1819,7 @@ export function VisualBuilderAndDesign({
                               type="button"
                               onClick={() =>
                                 setMediaTarget({
-                                  label: 'Hero Reveal Background (Desktop)',
+                                  label: 'Revealed Background Image (Desktop)',
                                   selectedId: activeSection.backgroundMediaId,
                                   onSelect: (id) =>
                                     updateSection(activePage.id, activeSection.id, (s) => ({
@@ -1756,7 +1838,7 @@ export function VisualBuilderAndDesign({
                             >
                               <Upload className="w-3 h-3 shrink-0" />
                               <span className="truncate">
-                                {activeSection.revealBackgroundImageUrl ? 'Desktop Reveal ✓' : 'Desktop Reveal'}
+                                {activeSection.revealBackgroundImageUrl ? 'Desktop BG ✓' : 'Desktop BG'}
                               </span>
                             </button>
                             {activeSection.revealBackgroundImageUrl && (
@@ -1769,7 +1851,7 @@ export function VisualBuilderAndDesign({
                                   }))
                                 }
                                 className="h-8 px-1.5 border border-[#27272A] text-[10px] text-[#A1A1AA] hover:text-white cursor-pointer"
-                                title="Clear desktop reveal image"
+                                title="Clear desktop revealed background"
                               >
                                 ×
                               </button>
@@ -1780,7 +1862,7 @@ export function VisualBuilderAndDesign({
                               type="button"
                               onClick={() =>
                                 setMediaTarget({
-                                  label: 'Hero Reveal Background (Mobile)',
+                                  label: 'Revealed Background Image (Mobile Override)',
                                   selectedId: activeSection.backgroundMobileMediaId,
                                   onSelect: (id) =>
                                     updateSection(activePage.id, activeSection.id, (s) => ({
@@ -1799,7 +1881,7 @@ export function VisualBuilderAndDesign({
                             >
                               <Upload className="w-3 h-3 shrink-0" />
                               <span className="truncate">
-                                {activeSection.revealBackgroundMobileImageUrl ? 'Mobile Reveal ✓' : 'Mobile Reveal'}
+                                {activeSection.revealBackgroundMobileImageUrl ? 'Mobile Override ✓' : 'Mobile Override'}
                               </span>
                             </button>
                             {activeSection.revealBackgroundMobileImageUrl && (
@@ -1812,7 +1894,7 @@ export function VisualBuilderAndDesign({
                                   }))
                                 }
                                 className="h-8 px-1.5 border border-[#27272A] text-[10px] text-[#A1A1AA] hover:text-white cursor-pointer"
-                                title="Clear mobile reveal image"
+                                title="Clear mobile revealed background override"
                               >
                                 ×
                               </button>
@@ -1822,9 +1904,9 @@ export function VisualBuilderAndDesign({
 
                         <div>
                           <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] mb-1">
-                            <span>Reveal Scrim Darkness</span>
+                            <span>Reveal Overlay Opacity</span>
                             <span className="font-mono text-white">
-                              {(activeSection.revealOverlayOpacity ?? 0.58).toFixed(2)}
+                              {(activeSection.revealOverlayOpacity ?? 0.62).toFixed(2)}
                             </span>
                           </div>
                           <input
@@ -1832,7 +1914,7 @@ export function VisualBuilderAndDesign({
                             min={0}
                             max={0.9}
                             step={0.02}
-                            value={activeSection.revealOverlayOpacity ?? 0.58}
+                            value={activeSection.revealOverlayOpacity ?? 0.62}
                             onChange={(e) =>
                               updateSection(activePage.id, activeSection.id, (s) => ({
                                 ...s,
