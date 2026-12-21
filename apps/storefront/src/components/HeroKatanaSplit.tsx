@@ -791,7 +791,7 @@ export const HeroKatanaSplit: React.FC<HeroKatanaSplitProps> = (props) => {
   if (!props.katanaEnabled || reducedMotion) {
     return (
       <>
-        <section className="relative min-h-[82vh] w-full flex items-center justify-center overflow-hidden bg-[#050505]">
+        <section className="relative min-h-[45vh] w-full flex items-center justify-center overflow-hidden bg-[#050505]">
           {activeBgUrl && (
             <div
               className="absolute inset-0 bg-cover bg-center"
