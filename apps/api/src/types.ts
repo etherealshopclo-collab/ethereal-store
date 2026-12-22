@@ -35,6 +35,10 @@ export interface Env {
   GOOGLE_CLIENT_SECRET?: string;
   GOOGLE_REDIRECT_URI?: string;
   ADMIN_APP_URL?: string;
+  // Optional ntfy push notification overrides / secrets (Worker env/secrets)
+  NTFY_SERVER_URL?: string;
+  NTFY_TOPIC?: string;
+  NTFY_TOKEN?: string;
   // Local dev/test parity stores (filesystem-backed in dev-server.ts or memory-backed in tests; unused in Cloudflare Workers)
   LOCAL_MEDIA_STORE?: LocalObjectStore;
   LOCAL_B2_STORE?: LocalObjectStore;

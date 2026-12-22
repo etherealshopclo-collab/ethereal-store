@@ -3,6 +3,7 @@ import type {
   FeatureFlags,
   FooterConfig,
   HeaderConfig,
+  NtfySettings,
   PaymentMethodConfig,
   ShippingZone,
   StorefrontPage,
@@ -280,6 +281,16 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
     requiresProof: true,
   },
 ];
+
+export const DEFAULT_NTFY_SETTINGS: NtfySettings = {
+  enabled: false,
+  serverUrl: 'https://ntfy.sh',
+  topic: '',
+  adminOrdersUrl: '',
+  notifyOnNewOrder: true,
+  notifyOnCustomerCancel: true,
+  priority: 'high',
+};
 
 export const DEFAULT_PAGES: StorefrontPage[] = [
   {

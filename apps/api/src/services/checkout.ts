@@ -20,6 +20,7 @@ import {
   sha256Hex,
 } from './utils.js';
 import { putPrivateObject } from './b2-s3.js';
+import { scheduleBackgroundTask, sendCustomerCancelNtfy, sendNewOrderNtfy } from './ntfy.js';
 
 export async function validateCouponHandler(c: Context<{ Bindings: Env }>) {
   const body = (await c.req.json().catch(() => ({}))) as {
@@ -613,6 +614,9 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
   }
 
   const created = await loadOrderRecordById(c.env, orderId);
+  if (created) {
+    scheduleBackgroundTask(c, sendNewOrderNtfy(c.env, created));
+  }
   return c.json({ order: created }, 201);
 }
 
@@ -710,8 +714,11 @@ export async function cancelOrderByCustomerHandler(c: Context<{ Bindings: Env }>
     }
   }
 
-  await c.env.DB.batch(stmts);
+  const cancelBatch = await c.env.DB.batch(stmts);
   const updated = await loadOrderRecordById(c.env, row.id);
+  if (updated && (cancelBatch[0]?.meta?.changes ?? 0) === 1) {
+    scheduleBackgroundTask(c, sendCustomerCancelNtfy(c.env, updated, reason));
+  }
   return c.json({ order: updated });
 }
 

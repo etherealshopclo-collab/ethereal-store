@@ -206,6 +206,7 @@ export async function getSiteBundle(
 
   if (!row) return null;
   const bundle = JSON.parse(String(row.bundle_json)) as SiteBundle;
+  delete bundle.ntfy;
   bundle.mediaMap = await getMediaMap(env);
 
   // Sync live feature flags, shipping zones, and payment methods from authoritative D1 tables

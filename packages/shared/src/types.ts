@@ -326,6 +326,18 @@ export interface PaymentMethodConfig {
   requiresProof: boolean;
 }
 
+export type NtfyPriority = 'default' | 'high' | 'urgent';
+
+export interface NtfySettings {
+  enabled: boolean;
+  serverUrl: string;
+  topic: string;
+  adminOrdersUrl: string;
+  notifyOnNewOrder: boolean;
+  notifyOnCustomerCancel: boolean;
+  priority: NtfyPriority;
+}
+
 export interface SiteBundle {
   versionId: string;
   versionNumber: number;
@@ -341,6 +353,7 @@ export interface SiteBundle {
   featureFlags: FeatureFlags;
   shippingZones: ShippingZone[];
   paymentMethods: PaymentMethodConfig[];
+  ntfy?: NtfySettings;
   storeMeta: {
     brandName: string;
     instagramHandle: string;

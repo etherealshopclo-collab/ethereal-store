@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Check, KeyRound, Plus, Shield, Trash2, Users } from 'lucide-react';
+import { Bell, Check, Copy, KeyRound, Plus, RefreshCw, Send, Shield, Trash2, Users } from 'lucide-react';
 import {
   DEFAULT_FEATURE_FLAGS,
+  DEFAULT_NTFY_SETTINGS,
   formatKarachiDateTime,
   formatPKR,
   paisaToPkr,
   pkrToPaisa,
   type AdminRole,
   type FeatureFlags,
+  type NtfyPriority,
+  type NtfySettings,
   type PaymentMethodConfig,
   type ShippingZone,
   type SiteBundle,
@@ -68,6 +71,19 @@ export function MarketingPromosSettings({
   const [zones, setZones] = useState<ShippingZone[]>([]);
   const [payments, setPayments] = useState<PaymentMethodConfig[]>([]);
   const [bundle, setBundle] = useState<SiteBundle | null>(null);
+  const [ntfy, setNtfy] = useState<NtfySettings>(() => ({
+    ...DEFAULT_NTFY_SETTINGS,
+    adminOrdersUrl: typeof window !== 'undefined' ? window.location.origin : '',
+  }));
+  const [ntfyMeta, setNtfyMeta] = useState<{
+    managedByEnvTopic: boolean;
+    hasEnvToken: boolean;
+    hasEnvServerUrl: boolean;
+  }>({ managedByEnvTopic: false, hasEnvToken: false, hasEnvServerUrl: false });
+  const [ntfySaving, setNtfySaving] = useState(false);
+  const [ntfyTesting, setNtfyTesting] = useState(false);
+  const [ntfyStatus, setNtfyStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [topicCopied, setTopicCopied] = useState(false);
 
   // Security (Section 16)
   const [totpSetup, setTotpSetup] = useState<{ secret: string; otpauthUri: string } | null>(null);
@@ -105,6 +121,8 @@ export function MarketingPromosSettings({
             flags: Array<{ key: keyof FeatureFlags; enabled: number }>;
             shippingZones: Array<Record<string, unknown>>;
             paymentMethods: Array<Record<string, unknown>>;
+            ntfy?: Partial<NtfySettings>;
+            ntfyMeta?: { managedByEnvTopic: boolean; hasEnvToken: boolean; hasEnvServerUrl: boolean };
           }>('/admin/settings'),
           adminFetch<{ draft: SiteBundle | null; published: SiteBundle | null }>('/admin/site/bundle'),
         ]);
@@ -137,6 +155,16 @@ export function MarketingPromosSettings({
             requiresProof: Number(pm.requires_proof) === 1,
           }))
         );
+        if (sRes.ntfy) {
+          setNtfy({
+            ...DEFAULT_NTFY_SETTINGS,
+            ...sRes.ntfy,
+            adminOrdersUrl: sRes.ntfy.adminOrdersUrl || (typeof window !== 'undefined' ? window.location.origin : ''),
+          });
+        }
+        if (sRes.ntfyMeta) {
+          setNtfyMeta(sRes.ntfyMeta);
+        }
         setBundle(bRes.draft || bRes.published);
       } else if (mode === 'security') {
         const res = await adminFetch<{ enabled: boolean; users: typeof staffUsers }>('/admin/security/staff');
@@ -850,6 +878,71 @@ export function MarketingPromosSettings({
     setMsg('Store contact & Instagram details saved & published.');
   };
 
+  const generateSecureTopic = () => {
+    const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    const suffix = Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
+    setNtfy((prev) => ({ ...prev, topic: `ethereal-orders-${suffix}` }));
+    setNtfyStatus(null);
+    setTopicCopied(false);
+  };
+
+  const copyTopic = async () => {
+    if (!ntfy.topic) return;
+    try {
+      await navigator.clipboard.writeText(ntfy.topic);
+      setTopicCopied(true);
+      window.setTimeout(() => setTopicCopied(false), 1800);
+    } catch {
+      setNtfyStatus({ ok: false, text: 'Could not copy automatically. Select and copy the topic manually.' });
+    }
+  };
+
+  const saveNtfySettings = async () => {
+    setNtfySaving(true);
+    setNtfyStatus(null);
+    setErr(null);
+    try {
+      const res = await adminFetch<{ ok: boolean; ntfy: NtfySettings; ntfyMeta: typeof ntfyMeta }>(
+        '/admin/settings/ntfy',
+        { method: 'PUT', body: JSON.stringify(ntfy) }
+      );
+      if (res.ntfy) setNtfy(res.ntfy);
+      if (res.ntfyMeta) setNtfyMeta(res.ntfyMeta);
+      setNtfyStatus({ ok: true, text: 'Notification settings saved.' });
+    } catch (e) {
+      setNtfyStatus({ ok: false, text: e instanceof Error ? e.message : 'Failed to save notification settings.' });
+    } finally {
+      setNtfySaving(false);
+    }
+  };
+
+  const sendTestNtfy = async () => {
+    setNtfyTesting(true);
+    setNtfyStatus(null);
+    try {
+      const res = await adminFetch<{ ok: boolean; error?: string }>('/admin/notifications/ntfy/test', {
+        method: 'POST',
+        body: JSON.stringify({
+          serverUrl: ntfy.serverUrl,
+          topic: ntfyMeta.managedByEnvTopic ? '' : ntfy.topic,
+          adminOrdersUrl: ntfy.adminOrdersUrl,
+          priority: ntfy.priority,
+        }),
+      });
+      if (res.ok) {
+        setNtfyStatus({ ok: true, text: 'Test notification sent! Check your phone ntfy app.' });
+      } else {
+        setNtfyStatus({ ok: false, text: res.error || 'Test notification failed.' });
+      }
+    } catch (e) {
+      setNtfyStatus({ ok: false, text: e instanceof Error ? e.message : 'Test notification failed.' });
+    } finally {
+      setNtfyTesting(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div>
@@ -1023,6 +1116,175 @@ export function MarketingPromosSettings({
               />
             </div>
           ))}
+        </div>
+      </div>
+
+      {/* Order Notifications (ntfy) */}
+      <div className="border border-[#27272A] bg-[#0B0B0D] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Bell className="w-4 h-4 text-[#E4E4E7]" />
+            <div>
+              <h2 className="text-sm font-semibold text-white">Order Notifications (ntfy)</h2>
+              <p className="text-[11px] text-[#A1A1AA]">
+                Real-time phone alerts when a new order is placed or cancelled before shipping.
+              </p>
+            </div>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs text-[#E4E4E7] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={ntfy.enabled}
+              onChange={(e) => setNtfy((prev) => ({ ...prev, enabled: e.target.checked }))}
+              className="accent-white"
+            />
+            Enable ntfy Push Notifications
+          </label>
+        </div>
+
+        {ntfyMeta.managedByEnvTopic && (
+          <div className="border border-[#3F3F46] bg-[#111114] px-3 py-2 text-[11px] text-[#D4D4D8] inline-flex items-center gap-2">
+            <Shield className="w-3.5 h-3.5 text-[#E4E4E7] shrink-0" />
+            <span>Managed via Cloudflare Worker Secret (NTFY_TOPIC overrides the topic field below).</span>
+          </div>
+        )}
+
+        {ntfyStatus && (
+          <div
+            className={`border p-3 text-xs ${
+              ntfyStatus.ok
+                ? 'border-[#22C55E]/50 bg-[#22C55E]/10 text-[#86EFAC]'
+                : 'border-[#EF4444]/50 bg-[#EF4444]/10 text-[#FCA5A5]'
+            }`}
+          >
+            {ntfyStatus.text}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-[10px] uppercase tracking-[0.14em] text-[#A1A1AA] mb-1">
+              ntfy Server URL
+            </label>
+            <input
+              type="url"
+              value={ntfy.serverUrl}
+              onChange={(e) => setNtfy((prev) => ({ ...prev, serverUrl: e.target.value }))}
+              placeholder="https://ntfy.sh"
+              disabled={ntfyMeta.hasEnvServerUrl}
+              className="w-full h-9 px-2.5 bg-[#050505] border border-[#27272A] text-xs text-white placeholder:text-[#52525B] disabled:opacity-60"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[10px] uppercase tracking-[0.14em] text-[#A1A1AA] mb-1">
+              Admin Panel Click URL
+            </label>
+            <input
+              type="url"
+              value={ntfy.adminOrdersUrl}
+              onChange={(e) => setNtfy((prev) => ({ ...prev, adminOrdersUrl: e.target.value }))}
+              placeholder="https://ethereal-admin.pages.dev"
+              className="w-full h-9 px-2.5 bg-[#050505] border border-[#27272A] text-xs text-white placeholder:text-[#52525B]"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-[10px] uppercase tracking-[0.14em] text-[#A1A1AA] mb-1">
+            Private Topic Name
+          </label>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={ntfy.topic}
+              onChange={(e) => setNtfy((prev) => ({ ...prev, topic: e.target.value }))}
+              placeholder={
+                ntfyMeta.managedByEnvTopic
+                  ? 'Overridden by NTFY_TOPIC Worker secret'
+                  : 'ethereal-orders-...'
+              }
+              disabled={ntfyMeta.managedByEnvTopic}
+              className="flex-1 h-9 px-2.5 bg-[#050505] border border-[#27272A] text-xs text-white font-mono placeholder:text-[#52525B] disabled:opacity-60"
+            />
+            <button
+              type="button"
+              onClick={generateSecureTopic}
+              disabled={ntfyMeta.managedByEnvTopic}
+              className="h-9 px-3 border border-[#3F3F46] text-xs text-white hover:border-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Generate Secure Topic
+            </button>
+            <button
+              type="button"
+              onClick={() => void copyTopic()}
+              disabled={!ntfy.topic || ntfyMeta.managedByEnvTopic}
+              className="h-9 px-3 border border-[#3F3F46] text-xs text-white hover:border-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              <Copy className="w-3.5 h-3.5" /> {topicCopied ? 'Copied' : 'Copy Topic'}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-center border-t border-[#18181B] pt-4">
+          <label className="inline-flex items-center gap-2 text-xs text-[#D4D4D8] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={ntfy.notifyOnNewOrder}
+              onChange={(e) => setNtfy((prev) => ({ ...prev, notifyOnNewOrder: e.target.checked }))}
+              className="accent-white"
+            />
+            Notify on New Order
+          </label>
+          <label className="inline-flex items-center gap-2 text-xs text-[#D4D4D8] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={ntfy.notifyOnCustomerCancel}
+              onChange={(e) => setNtfy((prev) => ({ ...prev, notifyOnCustomerCancel: e.target.checked }))}
+              className="accent-white"
+            />
+            Notify on Customer Cancellation
+          </label>
+          <div className="flex items-center gap-2 sm:justify-end">
+            <label className="text-[10px] uppercase tracking-[0.14em] text-[#A1A1AA]">Priority</label>
+            <select
+              value={ntfy.priority}
+              onChange={(e) => setNtfy((prev) => ({ ...prev, priority: e.target.value as NtfyPriority }))}
+              className="h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
+            >
+              <option value="default">Default</option>
+              <option value="high">High</option>
+              <option value="urgent">Urgent</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 pt-1">
+          <button
+            type="button"
+            disabled={ntfySaving}
+            onClick={() => void saveNtfySettings()}
+            className="px-4 py-1.5 bg-[#EAEAEA] text-[#09090B] text-xs font-semibold uppercase inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <Check className="w-3.5 h-3.5" /> {ntfySaving ? 'Saving...' : 'Save Settings'}
+          </button>
+          <button
+            type="button"
+            disabled={ntfyTesting}
+            onClick={() => void sendTestNtfy()}
+            className="px-4 py-1.5 border border-[#3F3F46] text-xs text-white hover:border-white uppercase inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <Send className="w-3.5 h-3.5" /> {ntfyTesting ? 'Sending...' : 'Send Test Notification'}
+          </button>
+        </div>
+
+        <div className="border-t border-[#18181B] pt-3 space-y-1 text-[11px] text-[#A1A1AA]">
+          <p className="text-[#D4D4D8] font-medium">3-step phone setup (Android / iOS)</p>
+          <ol className="list-decimal list-inside space-y-0.5">
+            <li>Install the free <span className="text-white">ntfy</span> app on both your phone and your partner&apos;s phone.</li>
+            <li>Tap <span className="text-white">+</span>, enter your server URL (default <span className="font-mono text-[#D4D4D8]">https://ntfy.sh</span>), and paste the exact Private Topic Name above.</li>
+            <li>Enable notifications, save settings here, and tap <span className="text-white">Send Test Notification</span> to verify delivery.</li>
+          </ol>
         </div>
       </div>
 

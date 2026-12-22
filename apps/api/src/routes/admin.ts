@@ -3,6 +3,7 @@ import {
   getKarachiDateKey,
   nowUtcIso,
   type AdminRole,
+  type NtfySettings,
   type OrderFulfilmentStatus,
   type PaymentStatus,
   type SiteBundle,
@@ -38,6 +39,16 @@ import {
   uploadOrReplaceMedia,
 } from '../services/storage-backup.js';
 import { getPrivateObject } from '../services/b2-s3.js';
+import {
+  getNtfyAdminMeta,
+  normalizeNtfySettings,
+  readStoredNtfySettings,
+  saveStoredNtfySettings,
+  sendNtfyMessage,
+  validateNtfyClickUrl,
+  validateNtfyServerUrl,
+  validateNtfyTopic,
+} from '../services/ntfy.js';
 import { constantTimeEqual, createDraftPreviewToken, pbkdf2Hash, randomHex, recordAuditLog, slugify } from '../services/utils.js';
 
 export function createAdminRoutes() {
@@ -1328,8 +1339,10 @@ export function createAdminRoutes() {
       `SELECT id, version_number FROM site_versions WHERE status = 'draft' ORDER BY version_number DESC LIMIT 1`
     ).first<{ id: string; version_number: number }>();
 
+    const existingNtfy = body.bundle.ntfy ? undefined : await readStoredNtfySettings(c.env);
     const nextBundle: SiteBundle = {
       ...body.bundle,
+      ...(body.bundle.ntfy ? {} : { ntfy: existingNtfy }),
       status: 'draft',
     };
 
@@ -1542,7 +1555,9 @@ export function createAdminRoutes() {
     const { results: flags } = await c.env.DB.prepare(`SELECT * FROM feature_flags`).all();
     const { results: shippingZones } = await c.env.DB.prepare(`SELECT * FROM shipping_zones ORDER BY is_default ASC`).all();
     const { results: paymentMethods } = await c.env.DB.prepare(`SELECT * FROM payment_methods`).all();
-    return c.json({ flags, shippingZones, paymentMethods });
+    const ntfy = await readStoredNtfySettings(c.env);
+    const ntfyMeta = getNtfyAdminMeta(c.env);
+    return c.json({ flags, shippingZones, paymentMethods, ntfy, ntfyMeta });
   });
 
   admin.put('/settings/feature-flags', async (c) => {
@@ -1648,6 +1663,105 @@ export function createAdminRoutes() {
     }
     await recordAuditLog(c.env, auth.user.id, auth.user.email, 'payment_settings_updated', 'payment_methods', null);
     return c.json({ ok: true });
+  });
+
+  admin.put('/settings/ntfy', async (c) => {
+    const auth = await requireAdmin(c, { allowedRoles: ['Owner', 'Admin'] });
+    if (auth instanceof Response) return auth;
+    const body = (await c.req.json().catch(() => null)) as Partial<NtfySettings> | null;
+    if (!body || typeof body !== 'object') {
+      return c.json({ error: 'Notification settings payload required.' }, 400);
+    }
+
+    const isProd = c.env.APP_ENV === 'production';
+    const meta = getNtfyAdminMeta(c.env);
+    const normalized = normalizeNtfySettings(body);
+
+    const validatedServer = validateNtfyServerUrl(normalized.serverUrl, isProd);
+    if (!validatedServer) {
+      return c.json(
+        {
+          error: isProd
+            ? 'ntfy Server URL must be a valid public https:// URL.'
+            : 'ntfy Server URL must be a valid http(s):// URL.',
+        },
+        400
+      );
+    }
+    normalized.serverUrl = validatedServer;
+
+    if (normalized.topic) {
+      const validatedTopic = validateNtfyTopic(normalized.topic);
+      if (!validatedTopic) {
+        return c.json(
+          { error: 'Topic must be 3-128 characters using only letters, numbers, hyphens (-), or underscores (_).' },
+          400
+        );
+      }
+      normalized.topic = validatedTopic;
+    } else if (normalized.enabled && !meta.managedByEnvTopic) {
+      return c.json(
+        { error: 'Generate or enter a private topic name before enabling notifications.' },
+        400
+      );
+    }
+
+    if (normalized.adminOrdersUrl) {
+      const validatedClick = validateNtfyClickUrl(normalized.adminOrdersUrl);
+      if (!validatedClick) {
+        return c.json(
+          { error: 'Admin Panel Click URL must be a valid public https:// URL.' },
+          400
+        );
+      }
+      normalized.adminOrdersUrl = validatedClick;
+    }
+
+    await saveStoredNtfySettings(c.env, normalized);
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'ntfy_settings_updated', 'ntfy_settings', null, {
+      enabled: normalized.enabled,
+      serverUrl: normalized.serverUrl,
+      notifyOnNewOrder: normalized.notifyOnNewOrder,
+      notifyOnCustomerCancel: normalized.notifyOnCustomerCancel,
+      priority: normalized.priority,
+      hasTopic: Boolean(normalized.topic),
+      hasClickUrl: Boolean(normalized.adminOrdersUrl),
+    });
+
+    return c.json({ ok: true, ntfy: normalized, ntfyMeta: meta });
+  });
+
+  admin.post('/notifications/ntfy/test', async (c) => {
+    const auth = await requireAdmin(c, { allowedRoles: ['Owner', 'Admin'] });
+    if (auth instanceof Response) return auth;
+    const body = (await c.req.json().catch(() => ({}))) as Partial<NtfySettings>;
+    const overrides: Partial<NtfySettings> = {};
+    if (typeof body.serverUrl === 'string' && body.serverUrl.trim()) {
+      overrides.serverUrl = body.serverUrl.trim();
+    }
+    if (typeof body.topic === 'string' && body.topic.trim()) {
+      overrides.topic = body.topic.trim();
+    }
+    if (typeof body.adminOrdersUrl === 'string') {
+      overrides.adminOrdersUrl = body.adminOrdersUrl.trim();
+    }
+    if (body.priority === 'default' || body.priority === 'high' || body.priority === 'urgent') {
+      overrides.priority = body.priority;
+    }
+
+    const result = await sendNtfyMessage(c.env, {
+      title: 'ETHEREAL — Test Notification',
+      body: 'ntfy is connected! Order alerts will arrive here.',
+      priority: overrides.priority ?? 'high',
+      tags: 'white_check_mark,package',
+      overrideSettings: Object.keys(overrides).length > 0 ? overrides : undefined,
+    });
+
+    if (!result.ok) {
+      return c.json({ ok: false, error: result.error || 'Failed to deliver test notification.', status: result.status }, 502);
+    }
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'ntfy_test_sent', 'ntfy_settings', null);
+    return c.json({ ok: true, status: result.status });
   });
 
   admin.get('/security/audit-logs', async (c) => {
