@@ -327,7 +327,7 @@ export const HeroKatanaSplit: React.FC<HeroKatanaSplitProps> = (props) => {
           ? Math.round(headerEl.getBoundingClientRect().height)
           : 0;
       pinnedTopRef.current = nextTop;
-      stage.style.setProperty('--hero-pinned-top', `${nextTop}px`);
+      stage.style.setProperty('--hero-pin-top', `${nextTop}px`);
     };
 
     const updateAngleAndCanvas = () => {
@@ -661,6 +661,8 @@ export const HeroKatanaSplit: React.FC<HeroKatanaSplitProps> = (props) => {
         stage.dataset.slashFired = 'false';
       }
 
+      const effectiveSplitDist = window.innerWidth <= 768 ? Math.max(78, splitDist) : Math.max(65, splitDist);
+
       // Light continuous debris shedding from freshly cut diagonal edges while actively scrolling
       if (
         slashedRef.current &&
@@ -671,7 +673,7 @@ export const HeroKatanaSplit: React.FC<HeroKatanaSplitProps> = (props) => {
         lastShedPRef.current = p;
         const effectiveCount = resolveEffectiveSparkCount(props.sparkCount, window.innerWidth <= 768);
         if (effectiveCount > 0) {
-          spawnEdgeShedding(frame.splitEased, splitDist);
+          spawnEdgeShedding(frame.splitEased, effectiveSplitDist);
         }
       }
 
@@ -685,26 +687,27 @@ export const HeroKatanaSplit: React.FC<HeroKatanaSplitProps> = (props) => {
 
       if (topHalfRef.current) {
         topHalfRef.current.classList.toggle('is-sliced', sliced);
-        topHalfRef.current.style.transform = `translate(${(-eased * splitDist).toFixed(3)}vw, ${(-eased * 9).toFixed(3)}vh) rotate(${(-eased * 6.5).toFixed(3)}deg)`;
+        topHalfRef.current.style.transform = `translate(${(-eased * effectiveSplitDist).toFixed(3)}vw, ${(-eased * 9).toFixed(3)}vh) rotate(${(-eased * 6.5).toFixed(3)}deg)`;
         topHalfRef.current.style.opacity = String(logoFade);
       }
       if (bottomHalfRef.current) {
         bottomHalfRef.current.classList.toggle('is-sliced', sliced);
-        bottomHalfRef.current.style.transform = `translate(${(eased * splitDist).toFixed(3)}vw, ${(eased * 9).toFixed(3)}vh) rotate(${(eased * 6.5).toFixed(3)}deg)`;
+        bottomHalfRef.current.style.transform = `translate(${(eased * effectiveSplitDist).toFixed(3)}vw, ${(eased * 9).toFixed(3)}vh) rotate(${(eased * 6.5).toFixed(3)}deg)`;
         bottomHalfRef.current.style.opacity = sliced ? String(logoFade) : '0';
       }
 
       const rp = frame.revealProgress;
       if (revealRef.current) {
         revealRef.current.style.opacity = String(rp);
-        revealRef.current.style.transform = `scale(${(0.92 + rp * 0.08).toFixed(4)}) translateY(${((1 - rp) * 20).toFixed(2)}px)`;
+        revealRef.current.style.transform = `scale(${(0.95 + rp * 0.05).toFixed(4)})`;
         revealRef.current.classList.toggle('active', rp > 0.35);
       }
 
+      const bgp = frame.bgProgress;
       if (bgLayerRef.current) {
-        bgLayerRef.current.style.opacity = String(Math.min(1, rp * 1.15));
+        bgLayerRef.current.style.opacity = String(bgp);
         bgLayerRef.current.style.transform = bgParallax
-          ? `scale(${(1.08 - rp * 0.06).toFixed(4)}) translateY(${((p - 0.5) * -28).toFixed(2)}px)`
+          ? `scale(${(1.08 - bgp * 0.06).toFixed(4)}) translateY(${((p - 0.5) * -28).toFixed(2)}px)`
           : 'scale(1.02)';
         bgLayerRef.current.style.filter = blurPx > 0 ? `blur(${blurPx}px)` : 'none';
       }
@@ -791,7 +794,7 @@ export const HeroKatanaSplit: React.FC<HeroKatanaSplitProps> = (props) => {
   if (!props.katanaEnabled || reducedMotion) {
     return (
       <>
-        <section className="relative h-[44dvh] min-h-[280px] max-h-[430px] w-full flex items-center justify-center overflow-hidden bg-[#050505]">
+        <section className="relative min-h-[calc(100dvh-64px)] w-full flex items-center justify-center overflow-hidden bg-[#050505]">
           {activeBgUrl && (
             <div
               className="absolute inset-0 bg-cover bg-center"

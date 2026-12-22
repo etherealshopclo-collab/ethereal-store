@@ -8,7 +8,7 @@ import { ProductCard } from './ProductCard';
 import { HeroKatanaSplit } from './HeroKatanaSplit';
 
 export function PageSectionRenderer({ section }: { section: PageSection }) {
-  const { bundle, products, resolveMediaUrl } = useStore();
+  const { bundle, products, loading, error, refreshStore, resolveMediaUrl } = useStore();
   const [openFaqId, setOpenFaqId] = useState<string | null>(null);
   const [newsletterEmail, setNewsletterEmail] = useState('');
   const [newsletterMsg, setNewsletterMsg] = useState<string | null>(null);
@@ -130,7 +130,7 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
     let selectedProducts =
       section.productIds && section.productIds.length > 0
         ? section.productIds
-            .map((pid) => products.find((p) => p.id === pid))
+            .map((pid) => products.find((p) => p.id === pid || p.slug === pid))
             .filter((p): p is NonNullable<typeof p> => Boolean(p))
         : products.filter((p) => (section.type === 'featured_products' ? p.isFeatured : true));
 
@@ -139,7 +139,7 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
     }
     selectedProducts = selectedProducts.slice(0, maxCount);
 
-    const cols = section.columnsDesktop ?? (selectedProducts.length <= 2 ? 2 : 4);
+    const cols = section.columnsDesktop ?? (selectedProducts.length > 0 && selectedProducts.length <= 2 ? 2 : maxCount <= 2 ? 2 : 4);
     const gridColsClass =
       cols === 2
         ? 'grid-cols-1 sm:grid-cols-2 max-w-[740px]'
@@ -147,12 +147,16 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
           ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 max-w-[1060px]'
           : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 max-w-[1280px]';
 
+    const showSkeletons = loading && products.length === 0;
+    const showRetry = !loading && error && products.length === 0;
+    const skeletonCount = Math.min(4, Math.max(2, maxCount));
+
     return (
       <section
         className={`relative z-10 overflow-hidden bg-[#050505] ${visClasses}`}
         style={{
           paddingTop: `${section.paddingTopPx ?? 24}px`,
-          paddingBottom: `${section.paddingBottomPx ?? 64}px`,
+          paddingBottom: `${section.paddingBottomPx ?? 48}px`,
         }}
       >
         {renderBackground()}
@@ -183,11 +187,47 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
             </div>
           )}
 
-          <div className={`mx-auto grid gap-6 ${gridColsClass}`}>
-            {selectedProducts.map((product) => (
-              <ProductCard key={product.id} product={product} />
-            ))}
-          </div>
+          {showSkeletons ? (
+            <div
+              className={`relative z-10 mx-auto grid gap-6 ${gridColsClass}`}
+              aria-busy="true"
+              aria-label="Loading products"
+            >
+              {Array.from({ length: skeletonCount }).map((_, idx) => (
+                <div
+                  key={`skeleton-${idx}`}
+                  className="border border-[#27272A] bg-[#0B0B0D] flex flex-col"
+                >
+                  <div className="aspect-square bg-[#141417] animate-pulse" />
+                  <div className="px-4 pt-3 pb-5 flex flex-col items-center gap-2.5">
+                    <div className="h-4 w-3/4 bg-[#18181B] animate-pulse" />
+                    <div className="h-3.5 w-1/3 bg-[#18181B] animate-pulse" />
+                    <div className="mt-1.5 h-9 w-[175px] border border-[#27272A] bg-[#111114] animate-pulse" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : showRetry ? (
+            <div className="relative z-10 mx-auto max-w-md border border-[#27272A] bg-[#0B0B0D] px-6 py-8 text-center space-y-4">
+              <p className="text-xs tracking-[0.2em] uppercase text-[#A1A1AA]">
+                Unable to load collection
+              </p>
+              <p className="text-sm text-[#D4D4D8]">{error}</p>
+              <button
+                type="button"
+                onClick={() => void refreshStore()}
+                className="inline-flex items-center justify-center h-9 px-6 border border-[#8A8A93] text-[11px] font-medium tracking-[0.18em] uppercase text-white hover:bg-white hover:text-black transition-colors cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
+          ) : selectedProducts.length > 0 ? (
+            <div className={`relative z-10 mx-auto grid gap-6 ${gridColsClass}`}>
+              {selectedProducts.map((product) => (
+                <ProductCard key={product.id} product={product} />
+              ))}
+            </div>
+          ) : null}
         </div>
       </section>
     );

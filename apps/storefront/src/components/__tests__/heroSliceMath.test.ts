@@ -191,16 +191,25 @@ describe('heroSliceMath', () => {
     expect(earlyFrame.seamOpacity).toBeGreaterThan(0);
     expect(earlyFrame.cueOpacity).toBeLessThan(1);
 
-    // Split starts early (p = 0.05) and reveal progresses smoothly (p = 0.16 -> 0.68)
-    const splitting = computeInstantHeroFrame(0.25, 331);
-    expect(splitting.splitProgress).toBeGreaterThan(0.25);
-    expect(splitting.revealProgress).toBeGreaterThan(0.1);
-    expect(splitting.cueOpacity).toBe(0);
+    // Mid-split (p = 0.30): halves are parting, background fading in, headline STILL hidden (zero collision)
+    const midSplit = computeInstantHeroFrame(0.3, 398);
+    expect(midSplit.splitProgress).toBeGreaterThan(0.45);
+    expect(midSplit.bgProgress).toBeGreaterThan(0.3);
+    expect(midSplit.revealProgress).toBe(0);
+    expect(midSplit.cueOpacity).toBe(0);
 
-    // Fully revealed at p = 0.85
-    const endFrame = computeInstantHeroFrame(0.85, 1126);
+    // At p = 0.54: logo has completely vanished cleanly with zero float residue
+    const cleared = computeInstantHeroFrame(0.54, 715);
+    expect(cleared.logoOpacity).toBe(0);
+    expect(cleared.bgProgress).toBeGreaterThan(0.85);
+    expect(cleared.revealProgress).toBeGreaterThan(0.45);
+    expect(cleared.revealProgress).toBeLessThan(0.6);
+
+    // Fully revealed at p = 0.72
+    const endFrame = computeInstantHeroFrame(0.72, 954);
     expect(endFrame.splitProgress).toBe(1);
     expect(endFrame.logoOpacity).toBe(0);
+    expect(endFrame.bgProgress).toBe(1);
     expect(endFrame.revealProgress).toBe(1);
   });
 });

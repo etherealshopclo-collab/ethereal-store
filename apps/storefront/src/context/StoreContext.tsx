@@ -78,7 +78,46 @@ const FALLBACK_BUNDLE: SiteBundle = {
 };
 
 const CART_STORAGE_KEY = 'ethereal_cart_v1';
+const STORE_CACHE_KEY = 'ethereal_storefront_cache_v1';
+const BOOTSTRAP_TIMEOUT_MS = 12000;
 const API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '/api').replace(/\/$/, '');
+
+interface StoreCachePayload {
+  bundle: SiteBundle;
+  products: Product[];
+  cachedAt: number;
+}
+
+function readStoreCache(): StoreCachePayload | null {
+  try {
+    const raw = localStorage.getItem(STORE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoreCachePayload>;
+    if (!parsed || !parsed.bundle || !Array.isArray(parsed.bundle.pages) || !Array.isArray(parsed.products)) {
+      return null;
+    }
+    return {
+      bundle: parsed.bundle,
+      products: parsed.products,
+      cachedAt: typeof parsed.cachedAt === 'number' ? parsed.cachedAt : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeStoreCache(bundle: SiteBundle, products: Product[]): void {
+  try {
+    const payload: StoreCachePayload = {
+      bundle,
+      products,
+      cachedAt: Date.now(),
+    };
+    localStorage.setItem(STORE_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota or private browsing errors
+  }
+}
 
 export function resolveAssetUrl(url: string | null | undefined): string {
   if (!url) return '';
@@ -97,8 +136,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return params.get('preview') === 'draft';
   }, []);
 
-  const [bundle, setBundle] = useState<SiteBundle>(FALLBACK_BUNDLE);
-  const [products, setProducts] = useState<Product[]>([]);
+  const initialCache = useMemo(
+    () => (isPreviewMode ? null : readStoreCache()),
+    [isPreviewMode]
+  );
+
+  const [bundle, setBundle] = useState<SiteBundle>(initialCache?.bundle ?? FALLBACK_BUNDLE);
+  const [products, setProducts] = useState<Product[]>(initialCache?.products ?? []);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -122,22 +166,34 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const refreshStore = useCallback(async () => {
     setLoading(true);
     setError(null);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), BOOTSTRAP_TIMEOUT_MS);
     try {
       const urlParams = new URLSearchParams(window.location.search);
       const previewToken = urlParams.get('previewToken');
       const qs = isPreviewMode
         ? `?preview=draft${previewToken ? `&previewToken=${encodeURIComponent(previewToken)}` : ''}`
         : '';
-      const res = await fetch(`${API_BASE}/storefront/bootstrap${qs}`);
+      const res = await fetch(`${API_BASE}/storefront/bootstrap${qs}`, {
+        signal: controller.signal,
+      });
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
       }
       const data = (await res.json()) as { bundle: SiteBundle; products: Product[] };
       if (data.bundle) setBundle(data.bundle);
       if (Array.isArray(data.products)) setProducts(data.products);
+      if (!isPreviewMode && data.bundle && Array.isArray(data.products)) {
+        writeStoreCache(data.bundle, data.products);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load store');
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setError('Connection timed out. Please retry.');
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to load store');
+      }
     } finally {
+      window.clearTimeout(timeoutId);
       setLoading(false);
     }
   }, [isPreviewMode]);

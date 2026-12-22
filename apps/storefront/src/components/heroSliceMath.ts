@@ -388,6 +388,7 @@ export interface InstantHeroFrame {
   splitProgress: number;
   splitEased: number;
   logoOpacity: number;
+  bgProgress: number;
   revealProgress: number;
 }
 
@@ -409,15 +410,20 @@ export function computeInstantHeroFrame(
         : Math.max(0, 1 - (p - 0.028) / 0.132);
   }
 
-  const splitProgress = clamp01((p - 0.015) / 0.765);
+  // Split halves depart immediately (p = 0.012 -> 0.60) and vanish cleanly by p = 0.54
+  const splitProgress = clamp01((p - 0.012) / (0.6 - 0.012));
   const splitEased =
     splitProgress < 0.5
       ? 2 * splitProgress * splitProgress
       : 1 - Math.pow(-2 * splitProgress + 2, 2) / 2;
   const logoOpacity =
-    splitProgress >= 1 ? 0 : clamp01(1 - Math.max(0, (splitProgress - 0.55) / 0.45));
+    p >= 0.54 ? 0 : p <= 0.22 ? 1 : clamp01(1 - (p - 0.22) / (0.54 - 0.22));
 
-  const revealProgress = clamp01((p - 0.16) / 0.52);
+  // Background fades in smoothly behind the splitting halves (p = 0.14 -> 0.58)
+  const bgProgress = clamp01((p - 0.14) / (0.58 - 0.14));
+
+  // Headline + CTA wait until halves clear center (p = 0.34 -> 0.72)
+  const revealProgress = clamp01((p - 0.34) / (0.72 - 0.34));
 
   return {
     cueOpacity,
@@ -428,6 +434,7 @@ export function computeInstantHeroFrame(
     splitProgress,
     splitEased,
     logoOpacity,
+    bgProgress,
     revealProgress,
   };
 }

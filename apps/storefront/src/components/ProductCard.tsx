@@ -36,7 +36,7 @@ export function ProductCard({ product }: ProductCardProps) {
         borderColor: bundle.theme.borderSubtle,
         borderRadius: `${bundle.theme.cardRadiusPx}px`,
       }}
-      className="border flex flex-col justify-between transition-[border-color,transform] duration-200 hover:border-[#52525B] active:border-[#71717A]"
+      className="relative z-10 opacity-100 border flex flex-col justify-between transition-[border-color,transform] duration-200 hover:border-[#52525B] active:border-[#71717A]"
     >
       <Link
         to={`/product/${product.slug}`}
