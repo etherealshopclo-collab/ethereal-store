@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import {
   getKarachiDateKey,
   nowUtcIso,
@@ -32,13 +32,15 @@ import { runRetentionEngine } from '../services/retention.js';
 import {
   buildSanitizedOwnerExport,
   createEncryptedBackup,
+  deleteBackupRun,
   deleteMediaAsset,
   findMediaUsages,
   getStorageReport,
   restoreFromBackup,
+  updateMediaMetadata,
   uploadOrReplaceMedia,
 } from '../services/storage-backup.js';
-import { getPrivateObject } from '../services/b2-s3.js';
+import { deletePrivateObjectAllVersions, getPrivateObject } from '../services/b2-s3.js';
 import {
   getNtfyAdminMeta,
   normalizeNtfySettings,
@@ -266,9 +268,45 @@ export function createAdminRoutes() {
       .bind(...params)
       .all<Record<string, unknown>>();
 
-    const { results: bestsellers } = await c.env.DB.prepare(
-      `SELECT * FROM product_aggregates ORDER BY units_sold DESC LIMIT 8`
-    ).all<Record<string, unknown>>();
+    let bestsellers: Record<string, unknown>[];
+    if (dateFrom || dateTo) {
+      const oWhere: string[] = [`o.fulfilment_status != 'Cancelled'`];
+      const oParams: unknown[] = [];
+      if (dateFrom) {
+        const fromMs = Date.parse(`${dateFrom}T00:00:00+05:00`);
+        if (Number.isFinite(fromMs)) {
+          oWhere.push('o.received_at >= ?');
+          oParams.push(new Date(fromMs).toISOString());
+        }
+      }
+      if (dateTo) {
+        const toMs = Date.parse(`${dateTo}T23:59:59.999+05:00`);
+        if (Number.isFinite(toMs)) {
+          oWhere.push('o.received_at <= ?');
+          oParams.push(new Date(toMs).toISOString());
+        }
+      }
+      const res = await c.env.DB.prepare(
+        `SELECT COALESCE(oi.product_id, oi.product_name) AS product_id,
+                oi.product_name,
+                COALESCE(SUM(oi.quantity), 0) AS units_sold,
+                COALESCE(SUM(oi.line_total_paisa), 0) AS gross_revenue_paisa
+         FROM order_items oi
+         JOIN orders o ON o.id = oi.order_id
+         WHERE ${oWhere.join(' AND ')}
+         GROUP BY COALESCE(oi.product_id, oi.product_name), oi.product_name
+         ORDER BY units_sold DESC
+         LIMIT 8`
+      )
+        .bind(...oParams)
+        .all<Record<string, unknown>>();
+      bestsellers = res.results;
+    } else {
+      const res = await c.env.DB.prepare(
+        `SELECT * FROM product_aggregates ORDER BY units_sold DESC LIMIT 8`
+      ).all<Record<string, unknown>>();
+      bestsellers = res.results;
+    }
 
     const { results: lowStock } = await c.env.DB.prepare(
       `SELECT pv.id, pv.sku, pv.size, pv.stock, pv.low_stock_threshold, p.name AS product_name
@@ -600,27 +638,86 @@ export function createAdminRoutes() {
     const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
     if (auth instanceof Response) return auth;
     const id = c.req.param('id');
+    const mode = (c.req.query('mode') || 'archive').toLowerCase();
+    const force = c.req.query('force') === 'true';
 
-    // Archive rather than hard-delete when referenced in retained orders or aggregates
+    const existing = await c.env.DB.prepare(`SELECT id, name, status FROM products WHERE id = ?`)
+      .bind(id)
+      .first<{ id: string; name: string; status: string }>();
+    if (!existing) return c.json({ error: 'Product not found' }, 404);
+
     const orderRef = await c.env.DB.prepare(
       `SELECT COUNT(*) AS cnt FROM order_items WHERE product_id = ?`
     )
       .bind(id)
       .first<{ cnt: number }>();
+    const orderRefCount = Number(orderRef?.cnt ?? 0);
 
-    if (Number(orderRef?.cnt ?? 0) > 0) {
-      await c.env.DB.prepare(`UPDATE products SET status = 'archived', is_featured = 0, updated_at = ? WHERE id = ?`)
-        .bind(nowUtcIso(), id)
-        .run();
-      await recordAuditLog(c.env, auth.user.id, auth.user.email, 'product_archived', 'product', id);
-      return c.json({ archived: true, reason: 'Archived because historical order records reference this product.' });
+    if (mode === 'hard') {
+      if (orderRefCount > 0 && !(force && auth.user.role === 'Owner')) {
+        return c.json(
+          {
+            error: `This product is referenced by ${orderRefCount} retained order line item(s). Archive it instead${auth.user.role === 'Owner' ? ', or confirm forced permanent deletion.' : '.'}`,
+            orderRefCount,
+            canForceAsOwner: auth.user.role === 'Owner',
+          },
+          409
+        );
+      }
+
+      const stmts: D1PreparedStatement[] = [
+        c.env.DB.prepare(`DELETE FROM product_images WHERE product_id = ?`).bind(id),
+        c.env.DB.prepare(`DELETE FROM stock_movements WHERE product_id = ?`).bind(id),
+        c.env.DB.prepare(`DELETE FROM product_reviews WHERE product_id = ?`).bind(id),
+        c.env.DB.prepare(`DELETE FROM product_variants WHERE product_id = ?`).bind(id),
+      ];
+      if (orderRefCount === 0) {
+        stmts.push(c.env.DB.prepare(`DELETE FROM product_aggregates WHERE product_id = ?`).bind(id));
+      } else {
+        stmts.push(c.env.DB.prepare(`UPDATE order_items SET product_id = NULL, variant_id = NULL WHERE product_id = ?`).bind(id));
+      }
+      stmts.push(c.env.DB.prepare(`DELETE FROM products WHERE id = ?`).bind(id));
+      await c.env.DB.batch(stmts);
+      await recordAuditLog(c.env, auth.user.id, auth.user.email, 'product_deleted', 'product', id, {
+        name: existing.name,
+        orderRefCount,
+        forced: force && orderRefCount > 0,
+      });
+      return c.json({ deleted: true, orderRefCount });
     }
 
     await c.env.DB.prepare(`UPDATE products SET status = 'archived', is_featured = 0, updated_at = ? WHERE id = ?`)
       .bind(nowUtcIso(), id)
       .run();
-    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'product_archived', 'product', id);
-    return c.json({ archived: true });
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'product_archived', 'product', id, {
+      orderRefCount,
+    });
+    return c.json({
+      archived: true,
+      orderRefCount,
+      reason:
+        orderRefCount > 0
+          ? `Archived (${orderRefCount} historical order record(s) reference this product).`
+          : 'Product archived.',
+    });
+  });
+
+  admin.patch('/products/:id/restore', async (c) => {
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
+    if (auth instanceof Response) return auth;
+    const id = c.req.param('id');
+    const body = (await c.req.json().catch(() => ({}))) as { status?: 'draft' | 'published' };
+    const nextStatus = body.status === 'published' ? 'published' : 'draft';
+    const res = await c.env.DB.prepare(
+      `UPDATE products SET status = ?, updated_at = ? WHERE id = ?`
+    )
+      .bind(nextStatus, nowUtcIso(), id)
+      .run();
+    if ((res.meta?.changes ?? 0) === 0) return c.json({ error: 'Product not found' }, 404);
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'product_restored', 'product', id, {
+      status: nextStatus,
+    });
+    return c.json({ ok: true, status: nextStatus });
   });
 
   admin.get('/products/export', async (c) => {
@@ -679,6 +776,17 @@ export function createAdminRoutes() {
       if (slug && slugSet.has(slug.toLowerCase())) {
         errors.push(`Duplicate slug "${slug}"`);
       }
+      const saleRaw = (row.sale_price_pkr ?? '').trim();
+      const salePricePkr = saleRaw ? Number(saleRaw) : null;
+      if (saleRaw && (!Number.isFinite(salePricePkr) || (salePricePkr as number) < 0)) {
+        errors.push('Invalid sale_price_pkr');
+      }
+      const tags = (row.tags || '')
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean);
+      const sizesStockRaw = (row.sizes_stock || '').trim();
+
       if (sku) seenInFile.add(sku.toLowerCase());
       return {
         rowIndex: idx + 1,
@@ -686,6 +794,9 @@ export function createAdminRoutes() {
         sku,
         slug,
         pricePkr: Number.isFinite(pricePkr) ? pricePkr : 0,
+        salePricePkr: salePricePkr !== null && Number.isFinite(salePricePkr) ? salePricePkr : null,
+        tags,
+        sizesStock: sizesStockRaw,
         status: row.status === 'published' || row.status === 'draft' ? row.status : 'draft',
         valid: errors.length === 0,
         errors,
@@ -708,7 +819,16 @@ export function createAdminRoutes() {
     }
 
     const body = (await c.req.json().catch(() => ({}))) as {
-      rows?: Array<{ name: string; sku: string; slug?: string; pricePkr: number; status?: 'draft' | 'published' }>;
+      rows?: Array<{
+        name: string;
+        sku: string;
+        slug?: string;
+        pricePkr: number;
+        salePricePkr?: number | null;
+        tags?: string[] | string;
+        sizesStock?: string;
+        status?: 'draft' | 'published';
+      }>;
     };
     const rows = Array.isArray(body.rows) ? body.rows : [];
     const now = nowUtcIso();
@@ -716,23 +836,64 @@ export function createAdminRoutes() {
 
     for (const row of rows) {
       if (!row.name?.trim() || !row.sku?.trim() || !Number.isFinite(row.pricePkr) || row.pricePkr < 0) continue;
+      const skuTrim = row.sku.trim();
       const dup = await c.env.DB.prepare(`SELECT id FROM products WHERE LOWER(sku) = LOWER(?)`)
-        .bind(row.sku.trim())
+        .bind(skuTrim)
         .first<{ id: string }>();
       if (dup) continue; // never silently overwrite
 
       const id = `prod-${randomHex(6)}`;
       const slug = slugify(row.slug || row.name);
-      await c.env.DB.batch([
+      const salePricePaisa =
+        row.salePricePkr !== null && row.salePricePkr !== undefined && Number.isFinite(row.salePricePkr) && row.salePricePkr >= 0
+          ? Math.round(row.salePricePkr * 100)
+          : null;
+      const tagsList = Array.isArray(row.tags)
+        ? row.tags.map((t) => String(t).trim()).filter(Boolean)
+        : typeof row.tags === 'string'
+          ? row.tags.split(',').map((t) => t.trim()).filter(Boolean)
+          : [];
+
+      const parsedVariants: Array<{ size: string; stock: number }> = [];
+      if (row.sizesStock && row.sizesStock.trim()) {
+        for (const pair of row.sizesStock.split('|')) {
+          const [sz, st] = pair.split(':').map((p) => p.trim());
+          const stockNum = Math.max(0, Math.round(Number(st ?? 0)));
+          if (sz && Number.isFinite(stockNum)) {
+            parsedVariants.push({ size: sz, stock: stockNum });
+          }
+        }
+      }
+      if (parsedVariants.length === 0) {
+        parsedVariants.push({ size: 'M', stock: 10 });
+      }
+
+      const stmts: D1PreparedStatement[] = [
         c.env.DB.prepare(
-          `INSERT INTO products (id, name, slug, description, price_paisa, sku, status, specs_json, created_at, updated_at)
-           VALUES (?, ?, ?, '', ?, ?, ?, '["240 GSM Premium Cotton","Oversized / Boxy Fit"]', ?, ?)`
-        ).bind(id, row.name.trim(), slug, Math.round(row.pricePkr * 100), row.sku.trim(), row.status || 'draft', now, now),
-        c.env.DB.prepare(
-          `INSERT INTO product_variants (id, product_id, size, sku, stock, low_stock_threshold, is_active)
-           VALUES (?, ?, 'M', ?, 10, 5, 1)`
-        ).bind(`var-${randomHex(6)}`, id, `${row.sku.trim()}-M`),
-      ]);
+          `INSERT INTO products (id, name, slug, description, price_paisa, sale_price_paisa, sku, tags_json, status, specs_json, created_at, updated_at)
+           VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, '["240 GSM Premium Cotton","Oversized / Boxy Fit"]', ?, ?)`
+        ).bind(
+          id,
+          row.name.trim(),
+          slug,
+          Math.round(row.pricePkr * 100),
+          salePricePaisa,
+          skuTrim,
+          JSON.stringify(tagsList),
+          row.status || 'draft',
+          now,
+          now
+        ),
+      ];
+      for (const v of parsedVariants) {
+        stmts.push(
+          c.env.DB.prepare(
+            `INSERT INTO product_variants (id, product_id, size, sku, stock, low_stock_threshold, is_active)
+             VALUES (?, ?, ?, ?, ?, 5, 1)`
+          ).bind(`var-${randomHex(6)}`, id, v.size, `${skuTrim}-${v.size}`, v.stock)
+        );
+      }
+      await c.env.DB.batch(stmts);
       importedCount += 1;
     }
 
@@ -781,17 +942,46 @@ export function createAdminRoutes() {
     const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
     if (auth instanceof Response) return auth;
     const id = c.req.param('id');
-    const body = (await c.req.json().catch(() => ({}))) as { isApproved?: boolean };
-    await c.env.DB.prepare(`UPDATE product_reviews SET is_approved = ? WHERE id = ?`)
-      .bind(body.isApproved ? 1 : 0, id)
+    const existing = await c.env.DB.prepare(
+      `SELECT id, reviewer_name, rating, comment, is_approved FROM product_reviews WHERE id = ?`
+    )
+      .bind(id)
+      .first<{ id: string; reviewer_name: string; rating: number; comment: string; is_approved: number }>();
+    if (!existing) return c.json({ error: 'Review not found' }, 404);
+
+    const body = (await c.req.json().catch(() => ({}))) as {
+      reviewerName?: string;
+      rating?: number;
+      comment?: string;
+      isApproved?: boolean;
+    };
+    const nextName =
+      body.reviewerName !== undefined ? body.reviewerName.trim() || existing.reviewer_name : existing.reviewer_name;
+    const nextRating =
+      body.rating !== undefined ? Math.min(5, Math.max(1, Math.round(Number(body.rating)))) : existing.rating;
+    const nextComment =
+      body.comment !== undefined ? body.comment.trim() || existing.comment : existing.comment;
+    const nextApproved =
+      body.isApproved !== undefined ? (body.isApproved ? 1 : 0) : existing.is_approved;
+
+    await c.env.DB.prepare(
+      `UPDATE product_reviews SET reviewer_name = ?, rating = ?, comment = ?, is_approved = ? WHERE id = ?`
+    )
+      .bind(nextName, nextRating, nextComment, nextApproved, id)
       .run();
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'review_updated', 'product_review', id, {
+      isApproved: nextApproved === 1,
+      rating: nextRating,
+    });
     return c.json({ ok: true });
   });
 
   admin.delete('/reviews/:id', async (c) => {
     const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
     if (auth instanceof Response) return auth;
-    await c.env.DB.prepare(`DELETE FROM product_reviews WHERE id = ?`).bind(c.req.param('id')).run();
+    const id = c.req.param('id');
+    await c.env.DB.prepare(`DELETE FROM product_reviews WHERE id = ?`).bind(id).run();
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'review_deleted', 'product_review', id);
     return c.json({ ok: true });
   });
 
@@ -802,7 +992,7 @@ export function createAdminRoutes() {
     const flag = await c.env.DB.prepare(`SELECT enabled FROM feature_flags WHERE key = 'categoriesEnabled'`).first<{
       enabled: number;
     }>();
-    const { results } = await c.env.DB.prepare(`SELECT * FROM categories ORDER BY sort_order ASC`).all();
+    const { results } = await c.env.DB.prepare(`SELECT * FROM categories ORDER BY sort_order ASC, name ASC`).all();
     return c.json({ enabled: Number(flag?.enabled ?? 0) === 1, categories: results });
   });
 
@@ -815,15 +1005,89 @@ export function createAdminRoutes() {
     if (!flag || Number(flag.enabled) !== 1) {
       return c.json({ error: 'Categories module is disabled in Feature Management.' }, 403);
     }
-    const body = (await c.req.json().catch(() => ({}))) as { name?: string; description?: string };
+    const body = (await c.req.json().catch(() => ({}))) as {
+      name?: string;
+      slug?: string;
+      description?: string;
+      sortOrder?: number;
+      isActive?: boolean;
+    };
     if (!body.name?.trim()) return c.json({ error: 'Category name is required.' }, 400);
     const id = `cat-${randomHex(6)}`;
-    await c.env.DB.prepare(
-      `INSERT INTO categories (id, name, slug, description, is_active, sort_order, created_at) VALUES (?, ?, ?, ?, 1, 0, ?)`
-    )
-      .bind(id, body.name.trim(), slugify(body.name), body.description ?? '', nowUtcIso())
-      .run();
+    try {
+      await c.env.DB.prepare(
+        `INSERT INTO categories (id, name, slug, description, is_active, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          id,
+          body.name.trim(),
+          slugify(body.slug || body.name),
+          body.description ?? '',
+          body.isActive === false ? 0 : 1,
+          Math.round(Number(body.sortOrder ?? 0)),
+          nowUtcIso()
+        )
+        .run();
+    } catch {
+      return c.json({ error: 'A category with that slug already exists.' }, 409);
+    }
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'category_created', 'category', id, {
+      name: body.name.trim(),
+    });
     return c.json({ id }, 201);
+  });
+
+  admin.patch('/categories/:id', async (c) => {
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
+    if (auth instanceof Response) return auth;
+    const id = c.req.param('id');
+    const existing = await c.env.DB.prepare(
+      `SELECT id, name, slug, description, sort_order, is_active FROM categories WHERE id = ?`
+    )
+      .bind(id)
+      .first<{ id: string; name: string; slug: string; description: string; sort_order: number; is_active: number }>();
+    if (!existing) return c.json({ error: 'Category not found' }, 404);
+
+    const body = (await c.req.json().catch(() => ({}))) as {
+      name?: string;
+      slug?: string;
+      description?: string;
+      sortOrder?: number;
+      isActive?: boolean;
+    };
+    const nextName = body.name !== undefined ? body.name.trim() : existing.name;
+    if (!nextName) return c.json({ error: 'Category name is required.' }, 400);
+    const nextSlug = slugify(body.slug !== undefined ? body.slug : nextName);
+    const nextDesc = body.description !== undefined ? body.description : existing.description;
+    const nextSort = body.sortOrder !== undefined ? Math.round(Number(body.sortOrder)) : existing.sort_order;
+    const nextActive = body.isActive !== undefined ? (body.isActive ? 1 : 0) : existing.is_active;
+
+    try {
+      await c.env.DB.prepare(
+        `UPDATE categories SET name = ?, slug = ?, description = ?, sort_order = ?, is_active = ? WHERE id = ?`
+      )
+        .bind(nextName, nextSlug, nextDesc, nextSort, nextActive, id)
+        .run();
+    } catch {
+      return c.json({ error: 'A category with that slug already exists.' }, 409);
+    }
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'category_updated', 'category', id, {
+      name: nextName,
+      isActive: nextActive === 1,
+    });
+    return c.json({ ok: true });
+  });
+
+  admin.delete('/categories/:id', async (c) => {
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
+    if (auth instanceof Response) return auth;
+    const id = c.req.param('id');
+    await c.env.DB.batch([
+      c.env.DB.prepare(`UPDATE products SET category_id = NULL WHERE category_id = ?`).bind(id),
+      c.env.DB.prepare(`DELETE FROM categories WHERE id = ?`).bind(id),
+    ]);
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'category_deleted', 'category', id);
+    return c.json({ ok: true });
   });
 
   // --- Inventory & Stock Movements ---
@@ -903,8 +1167,11 @@ export function createAdminRoutes() {
     const q = (c.req.query('q') || '').trim().toLowerCase();
     const status = c.req.query('status') || '';
     const paymentStatus = c.req.query('paymentStatus') || '';
+    const dateFrom = c.req.query('dateFrom') || '';
+    const dateTo = c.req.query('dateTo') || '';
+    const sort = c.req.query('sort') || 'newest';
     const page = Math.max(1, Number(c.req.query('page') || 1));
-    const pageSize = 25;
+    const pageSize = Math.min(100, Math.max(1, Number(c.req.query('pageSize') || 25)));
     const offset = (page - 1) * pageSize;
 
     const where: string[] = [];
@@ -921,14 +1188,36 @@ export function createAdminRoutes() {
       where.push(`o.payment_status = ?`);
       params.push(paymentStatus);
     }
+    if (dateFrom) {
+      const fromMs = Date.parse(`${dateFrom}T00:00:00+05:00`);
+      if (Number.isFinite(fromMs)) {
+        where.push(`o.received_at >= ?`);
+        params.push(new Date(fromMs).toISOString());
+      }
+    }
+    if (dateTo) {
+      const toMs = Date.parse(`${dateTo}T23:59:59.999+05:00`);
+      if (Number.isFinite(toMs)) {
+        where.push(`o.received_at <= ?`);
+        params.push(new Date(toMs).toISOString());
+      }
+    }
     const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    const orderBySql =
+      sort === 'oldest'
+        ? 'o.received_at ASC'
+        : sort === 'total_desc'
+          ? 'o.total_paisa DESC, o.received_at DESC'
+          : sort === 'total_asc'
+            ? 'o.total_paisa ASC, o.received_at DESC'
+            : 'o.received_at DESC';
 
     const countRow = await c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM orders o ${whereSql}`)
       .bind(...params)
       .first<{ cnt: number }>();
 
     const { results: idRows } = await c.env.DB.prepare(
-      `SELECT o.id FROM orders o ${whereSql} ORDER BY o.received_at DESC LIMIT ? OFFSET ?`
+      `SELECT o.id FROM orders o ${whereSql} ORDER BY ${orderBySql} LIMIT ? OFFSET ?`
     )
       .bind(...params, pageSize, offset)
       .all<{ id: string }>();
@@ -1187,31 +1476,190 @@ export function createAdminRoutes() {
     return c.json({ order: await loadOrderRecordById(c.env, id) });
   });
 
+  admin.delete('/orders/:id', async (c) => {
+    const auth = await requireAdmin(c, { ownerOnly: true, requireReauth: true });
+    if (auth instanceof Response) return auth;
+    const id = c.req.param('id');
+    const order = await loadOrderRecordById(c.env, id);
+    if (!order) return c.json({ error: 'Order not found' }, 404);
+
+    // Delete B2 payment proof object if present
+    let proofDeleted = false;
+    if (order.paymentProofMediaId) {
+      const proofRow = await c.env.DB.prepare(
+        `SELECT COALESCE(storage_key, r2_key) AS storage_key FROM media_assets WHERE id = ?`
+      )
+        .bind(order.paymentProofMediaId)
+        .first<{ storage_key: string | null }>();
+      if (proofRow?.storage_key) {
+        await deletePrivateObjectAllVersions(c.env, proofRow.storage_key).catch(() => {});
+        proofDeleted = true;
+      }
+    }
+
+    // Calculate estimated cost for aggregate rollback
+    let estimatedCostPaisa = 0;
+    const itemCosts: Map<string, number> = new Map();
+    for (const item of order.items) {
+      if (item.productId) {
+        const prod = await c.env.DB.prepare(`SELECT cost_paisa FROM products WHERE id = ?`)
+          .bind(item.productId)
+          .first<{ cost_paisa: number | null }>();
+        const unitCost = Math.max(0, Number(prod?.cost_paisa ?? 0));
+        const lineCost = unitCost * item.quantity;
+        estimatedCostPaisa += lineCost;
+        itemCosts.set(item.id, lineCost);
+      }
+    }
+
+    const totalUnits = order.items.reduce((sum, item) => sum + item.quantity, 0);
+    const now = nowUtcIso();
+    const dateKey = getKarachiDateKey(order.receivedAt);
+    const stmts: D1PreparedStatement[] = [];
+
+    if (order.fulfilmentStatus !== 'Cancelled') {
+      for (const item of order.items) {
+        if (item.variantId && item.productId) {
+          stmts.push(
+            c.env.DB.prepare(
+              `UPDATE product_variants SET stock = stock + ?, sold_count = MAX(0, sold_count - ?) WHERE id = ?`
+            ).bind(item.quantity, item.quantity, item.variantId)
+          );
+        }
+      }
+    }
+
+    stmts.push(
+      c.env.DB.prepare(
+        `UPDATE daily_aggregates
+         SET orders_count = MAX(0, orders_count - 1),
+             units_sold = MAX(0, units_sold - ?),
+             gross_revenue_paisa = MAX(0, gross_revenue_paisa - ?),
+             verified_receipts_paisa = CASE WHEN ? = 'Verified' THEN MAX(0, verified_receipts_paisa - ?) ELSE verified_receipts_paisa END,
+             estimated_cost_paisa = MAX(0, estimated_cost_paisa - ?),
+             cancelled_count = CASE WHEN ? = 'Cancelled' THEN MAX(0, cancelled_count - 1) ELSE cancelled_count END,
+             updated_at = ?
+         WHERE date_karachi = ?`
+      ).bind(
+        totalUnits,
+        order.totalPaisa,
+        order.paymentStatus,
+        order.totalPaisa,
+        estimatedCostPaisa,
+        order.fulfilmentStatus,
+        now,
+        dateKey
+      )
+    );
+
+    for (const item of order.items) {
+      if (item.productId) {
+        const lineCost = itemCosts.get(item.id) ?? 0;
+        stmts.push(
+          c.env.DB.prepare(
+            `UPDATE product_aggregates
+             SET units_sold = MAX(0, units_sold - ?),
+                 gross_revenue_paisa = MAX(0, gross_revenue_paisa - ?),
+                 estimated_cost_paisa = MAX(0, estimated_cost_paisa - ?),
+                 updated_at = ?
+             WHERE product_id = ?`
+          ).bind(item.quantity, item.lineTotalPaisa, lineCost, now, item.productId)
+        );
+      }
+    }
+
+    stmts.push(c.env.DB.prepare(`DELETE FROM stock_movements WHERE reference_id = ?`).bind(id));
+    stmts.push(c.env.DB.prepare(`DELETE FROM order_holds WHERE order_id = ?`).bind(id));
+    stmts.push(c.env.DB.prepare(`DELETE FROM order_items WHERE order_id = ?`).bind(id));
+    stmts.push(c.env.DB.prepare(`DELETE FROM orders WHERE id = ?`).bind(id));
+    if (order.paymentProofMediaId) {
+      stmts.push(c.env.DB.prepare(`DELETE FROM media_assets WHERE id = ?`).bind(order.paymentProofMediaId));
+    }
+
+    await c.env.DB.batch(stmts);
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'order_deleted', 'order', id, {
+      orderNumber: order.orderNumber,
+      proofDeleted,
+      stockRestored: order.fulfilmentStatus !== 'Cancelled',
+    });
+
+    return c.json({ deleted: true, orderNumber: order.orderNumber, proofDeleted });
+  });
+
   // --- Retained Customers & Newsletter ---
   admin.get('/customers', async (c) => {
     const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Order Manager'] });
     if (auth instanceof Response) return auth;
+    const q = (c.req.query('q') || '').trim().toLowerCase();
+    const page = Math.max(1, Number(c.req.query('page') || 1));
+    const pageSize = Math.min(200, Math.max(1, Number(c.req.query('pageSize') || 50)));
+    const offset = (page - 1) * pageSize;
+    const whereSql = q
+      ? `WHERE (LOWER(c.first_name || ' ' || c.last_name) LIKE ? OR LOWER(c.phone) LIKE ? OR LOWER(COALESCE(c.email, '')) LIKE ? OR LOWER(COALESCE(c.city, '')) LIKE ?)`
+      : '';
+    const params = q ? [`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`] : [];
+    const countRow = await c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM customers c ${whereSql}`)
+      .bind(...params)
+      .first<{ cnt: number }>();
+
     const { results } = await c.env.DB.prepare(
       `SELECT c.*, COUNT(o.id) AS active_orders_count, COALESCE(SUM(o.total_paisa), 0) AS total_spent_paisa
        FROM customers c
        LEFT JOIN orders o ON o.customer_id = c.id
+       ${whereSql}
        GROUP BY c.id
        ORDER BY c.updated_at DESC
-       LIMIT 200`
-    ).all();
+       LIMIT ? OFFSET ?`
+    )
+      .bind(...params, pageSize, offset)
+      .all();
     return c.json({
       customers: results,
+      total: Number(countRow?.cnt ?? 0),
+      page,
+      pageSize,
       retentionNotice:
         'Guest checkout profiles are retained only while linked to an active order within its 30-day receipt retention window (or active hold).',
     });
   });
 
+  admin.delete('/customers/:id', async (c) => {
+    const auth = await requireAdmin(c, { ownerOnly: true, requireReauth: true });
+    if (auth instanceof Response) return auth;
+    const id = c.req.param('id');
+    const existing = await c.env.DB.prepare(`SELECT id FROM customers WHERE id = ?`)
+      .bind(id)
+      .first<{ id: string }>();
+    if (!existing) return c.json({ error: 'Customer not found' }, 404);
+    await c.env.DB.batch([
+      c.env.DB.prepare(`UPDATE orders SET customer_id = NULL WHERE customer_id = ?`).bind(id),
+      c.env.DB.prepare(`DELETE FROM customers WHERE id = ?`).bind(id),
+    ]);
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'customer_deleted', 'customer', id);
+    return c.json({ deleted: true });
+  });
+
   admin.get('/marketing/subscribers', async (c) => {
     const auth = await requireAdmin(c, { allowedRoles: ['Admin'] });
     if (auth instanceof Response) return auth;
+    const q = (c.req.query('q') || '').trim().toLowerCase();
+    const status = c.req.query('status') || '';
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (q) {
+      where.push(`LOWER(email) LIKE ?`);
+      params.push(`%${q}%`);
+    }
+    if (status === 'subscribed' || status === 'unsubscribed') {
+      where.push(`status = ?`);
+      params.push(status);
+    }
+    const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
     const { results } = await c.env.DB.prepare(
-      `SELECT * FROM newsletter_subscribers ORDER BY subscribed_at DESC LIMIT 300`
-    ).all();
+      `SELECT * FROM newsletter_subscribers ${whereSql} ORDER BY subscribed_at DESC LIMIT 500`
+    )
+      .bind(...params)
+      .all();
     return c.json({ subscribers: results });
   });
 
@@ -1221,7 +1669,27 @@ export function createAdminRoutes() {
     await c.env.DB.prepare(`UPDATE newsletter_subscribers SET status = 'unsubscribed', unsubscribed_at = ? WHERE id = ?`)
       .bind(nowUtcIso(), c.req.param('id'))
       .run();
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'subscriber_unsubscribed', 'newsletter_subscriber', c.req.param('id'));
     return c.json({ ok: true });
+  });
+
+  admin.post('/marketing/subscribers/:id/resubscribe', async (c) => {
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin'] });
+    if (auth instanceof Response) return auth;
+    await c.env.DB.prepare(`UPDATE newsletter_subscribers SET status = 'subscribed', unsubscribed_at = NULL WHERE id = ?`)
+      .bind(c.req.param('id'))
+      .run();
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'subscriber_resubscribed', 'newsletter_subscriber', c.req.param('id'));
+    return c.json({ ok: true });
+  });
+
+  admin.delete('/marketing/subscribers/:id', async (c) => {
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin'] });
+    if (auth instanceof Response) return auth;
+    const id = c.req.param('id');
+    await c.env.DB.prepare(`DELETE FROM newsletter_subscribers WHERE id = ?`).bind(id).run();
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'subscriber_deleted', 'newsletter_subscriber', id);
+    return c.json({ deleted: true });
   });
 
   // --- Coupons / Promotions ---
@@ -1289,17 +1757,81 @@ export function createAdminRoutes() {
   admin.patch('/coupons/:id', async (c) => {
     const auth = await requireAdmin(c, { allowedRoles: ['Admin'] });
     if (auth instanceof Response) return auth;
-    const body = (await c.req.json().catch(() => ({}))) as { isActive?: boolean };
-    await c.env.DB.prepare(`UPDATE coupons SET is_active = ? WHERE id = ?`)
-      .bind(body.isActive ? 1 : 0, c.req.param('id'))
-      .run();
+    const id = c.req.param('id');
+    const existing = await c.env.DB.prepare(`SELECT * FROM coupons WHERE id = ?`)
+      .bind(id)
+      .first<Record<string, unknown>>();
+    if (!existing) return c.json({ error: 'Coupon not found' }, 404);
+
+    const body = (await c.req.json().catch(() => ({}))) as {
+      code?: string;
+      discountType?: 'percentage' | 'fixed' | 'free_shipping';
+      discountValue?: number;
+      minSpendPaisa?: number;
+      maxUses?: number | null;
+      expiresAt?: string | null;
+      isActive?: boolean;
+    };
+
+    const nextCode = body.code !== undefined ? body.code.trim().toUpperCase() : String(existing.code);
+    if (!nextCode) return c.json({ error: 'Coupon code is required.' }, 400);
+    const nextType = body.discountType ?? (String(existing.discount_type) as 'percentage' | 'fixed' | 'free_shipping');
+    if (!['percentage', 'fixed', 'free_shipping'].includes(nextType)) {
+      return c.json({ error: 'Invalid discount type.' }, 400);
+    }
+    const nextValue =
+      body.discountValue !== undefined ? Math.max(0, Math.round(Number(body.discountValue))) : Number(existing.discount_value);
+    if (nextType === 'percentage' && (nextValue <= 0 || nextValue > 100)) {
+      return c.json({ error: 'Percentage coupon value must be between 1 and 100.' }, 400);
+    }
+    if (nextType === 'fixed' && nextValue <= 0) {
+      return c.json({ error: 'Fixed discount coupon amount must be positive.' }, 400);
+    }
+    const nextMinSpend =
+      body.minSpendPaisa !== undefined ? Math.max(0, Math.round(Number(body.minSpendPaisa))) : Number(existing.min_spend_paisa);
+    const nextMaxUses =
+      body.maxUses !== undefined
+        ? body.maxUses === null
+          ? null
+          : Math.max(1, Math.round(Number(body.maxUses)))
+        : existing.max_uses !== null && existing.max_uses !== undefined
+          ? Number(existing.max_uses)
+          : null;
+    const nextExpiresAt =
+      body.expiresAt !== undefined
+        ? body.expiresAt || null
+        : existing.expires_at
+          ? String(existing.expires_at)
+          : null;
+    if (nextExpiresAt && Number.isNaN(Date.parse(nextExpiresAt))) {
+      return c.json({ error: 'Invalid coupon expiry timestamp.' }, 400);
+    }
+    const nextActive = body.isActive !== undefined ? (body.isActive ? 1 : 0) : Number(existing.is_active);
+
+    try {
+      await c.env.DB.prepare(
+        `UPDATE coupons
+         SET code = ?, discount_type = ?, discount_value = ?, min_spend_paisa = ?, max_uses = ?, expires_at = ?, is_active = ?
+         WHERE id = ?`
+      )
+        .bind(nextCode, nextType, nextValue, nextMinSpend, nextMaxUses, nextExpiresAt, nextActive, id)
+        .run();
+    } catch {
+      return c.json({ error: 'Coupon code already exists.' }, 409);
+    }
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'coupon_updated', 'coupon', id, {
+      code: nextCode,
+      isActive: nextActive === 1,
+    });
     return c.json({ ok: true });
   });
 
   admin.delete('/coupons/:id', async (c) => {
     const auth = await requireAdmin(c, { allowedRoles: ['Admin'] });
     if (auth instanceof Response) return auth;
-    await c.env.DB.prepare(`DELETE FROM coupons WHERE id = ?`).bind(c.req.param('id')).run();
+    const id = c.req.param('id');
+    await c.env.DB.prepare(`DELETE FROM coupons WHERE id = ?`).bind(id).run();
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'coupon_deleted', 'coupon', id);
     return c.json({ ok: true });
   });
 
@@ -1419,6 +1951,50 @@ export function createAdminRoutes() {
     return c.json({ publishedId: pubId, versionNumber: pubVer, publishedAt: now });
   });
 
+  admin.patch('/site/meta', async (c) => {
+    const auth = await requireAdmin(c, { ownerOnly: true });
+    if (auth instanceof Response) return auth;
+    const body = (await c.req.json().catch(() => null)) as { storeMeta?: Partial<SiteBundle['storeMeta']> } | null;
+    if (!body?.storeMeta || typeof body.storeMeta !== 'object') {
+      return c.json({ error: 'storeMeta object is required.' }, 400);
+    }
+
+    const { results: rows } = await c.env.DB.prepare(
+      `SELECT id, bundle_json FROM site_versions
+       WHERE id IN (
+         SELECT id FROM (
+           SELECT id FROM site_versions WHERE status = 'published' ORDER BY version_number DESC LIMIT 1
+         )
+         UNION
+         SELECT id FROM (
+           SELECT id FROM site_versions WHERE status = 'draft' ORDER BY version_number DESC LIMIT 1
+         )
+       )`
+    ).all<{ id: string; bundle_json: string }>();
+
+    if (rows.length === 0) {
+      return c.json({ error: 'No active site version found.' }, 404);
+    }
+
+    let updatedMeta: SiteBundle['storeMeta'] | null = null;
+    for (const row of rows) {
+      const parsed = JSON.parse(String(row.bundle_json)) as SiteBundle;
+      parsed.storeMeta = {
+        ...parsed.storeMeta,
+        ...body.storeMeta,
+      };
+      updatedMeta = parsed.storeMeta;
+      await c.env.DB.prepare(`UPDATE site_versions SET bundle_json = ? WHERE id = ?`)
+        .bind(JSON.stringify(parsed), row.id)
+        .run();
+    }
+
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'store_meta_updated', 'site_meta', null, {
+      brandName: updatedMeta?.brandName,
+    });
+    return c.json({ ok: true, storeMeta: updatedMeta });
+  });
+
   admin.post('/site/rollback', async (c) => {
     const auth = await requireAdmin(c, { ownerOnly: true, requireReauth: true });
     if (auth instanceof Response) return auth;
@@ -1522,6 +2098,22 @@ export function createAdminRoutes() {
     if (auth instanceof Response) return auth;
     const usages = await findMediaUsages(c.env, c.req.param('id'));
     return c.json({ usages });
+  });
+
+  admin.patch('/media/:id', async (c) => {
+    const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
+    if (auth instanceof Response) return auth;
+    const body = (await c.req.json().catch(() => ({}))) as {
+      altText?: string;
+      focalPoint?: string;
+      objectFit?: 'cover' | 'contain';
+    };
+    try {
+      const asset = await updateMediaMetadata(c.env, c.req.param('id'), body, auth.user.id, auth.user.email);
+      return c.json({ asset });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'Failed to update media metadata' }, 400);
+    }
   });
 
   admin.delete('/media/:id', async (c) => {
@@ -1635,6 +2227,27 @@ export function createAdminRoutes() {
     return c.json({ ok: true });
   });
 
+  admin.delete('/settings/shipping/:id', async (c) => {
+    const auth = await requireAdmin(c, { ownerOnly: true });
+    if (auth instanceof Response) return auth;
+    const id = c.req.param('id');
+    const target = await c.env.DB.prepare(`SELECT id, is_active FROM shipping_zones WHERE id = ?`)
+      .bind(id)
+      .first<{ id: string; is_active: number }>();
+    if (!target) return c.json({ error: 'Shipping zone not found' }, 404);
+    const activeCount = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM shipping_zones WHERE is_active = 1 AND id != ?`
+    )
+      .bind(id)
+      .first<{ cnt: number }>();
+    if (Number(target.is_active) === 1 && Number(activeCount?.cnt ?? 0) === 0) {
+      return c.json({ error: 'At least one active shipping zone must remain.' }, 400);
+    }
+    await c.env.DB.prepare(`DELETE FROM shipping_zones WHERE id = ?`).bind(id).run();
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'shipping_zone_deleted', 'shipping_zone', id);
+    return c.json({ deleted: true });
+  });
+
   admin.put('/settings/payments', async (c) => {
     const auth = await requireAdmin(c, { ownerOnly: true });
     if (auth instanceof Response) return auth;
@@ -1707,10 +2320,14 @@ export function createAdminRoutes() {
     }
 
     if (normalized.adminOrdersUrl) {
-      const validatedClick = validateNtfyClickUrl(normalized.adminOrdersUrl);
+      const validatedClick = validateNtfyClickUrl(normalized.adminOrdersUrl, !isProd);
       if (!validatedClick) {
         return c.json(
-          { error: 'Admin Panel Click URL must be a valid public https:// URL.' },
+          {
+            error: isProd
+              ? 'Admin Panel Click URL must be a valid public https:// URL.'
+              : 'Admin Panel Click URL must be a valid http(s):// URL.',
+          },
           400
         );
       }
@@ -1767,8 +2384,42 @@ export function createAdminRoutes() {
   admin.get('/security/audit-logs', async (c) => {
     const auth = await requireAdmin(c, { allowedRoles: ['Admin'] });
     if (auth instanceof Response) return auth;
-    const { results } = await c.env.DB.prepare(`SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 120`).all();
-    return c.json({ logs: results });
+    const q = (c.req.query('q') || '').trim().toLowerCase();
+    const action = (c.req.query('action') || '').trim();
+    const page = Math.max(1, Number(c.req.query('page') || 1));
+    const pageSize = Math.min(200, Math.max(1, Number(c.req.query('pageSize') || 50)));
+    const offset = (page - 1) * pageSize;
+
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (q) {
+      where.push(`(LOWER(actor_email) LIKE ? OR LOWER(action) LIKE ? OR LOWER(COALESCE(target_type, '')) LIKE ? OR LOWER(COALESCE(target_id, '')) LIKE ?)`);
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+    }
+    if (action) {
+      where.push(`action = ?`);
+      params.push(action);
+    }
+    const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    const countRow = await c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM audit_logs ${whereSql}`)
+      .bind(...params)
+      .first<{ cnt: number }>();
+    const { results } = await c.env.DB.prepare(
+      `SELECT * FROM audit_logs ${whereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?`
+    )
+      .bind(...params, pageSize, offset)
+      .all();
+    const { results: actionRows } = await c.env.DB.prepare(
+      `SELECT DISTINCT action FROM audit_logs ORDER BY action ASC LIMIT 200`
+    ).all<{ action: string }>();
+
+    return c.json({
+      logs: results,
+      total: Number(countRow?.cnt ?? 0),
+      page,
+      pageSize,
+      actions: actionRows.map((r) => r.action),
+    });
   });
 
   admin.get('/security/staff', async (c) => {
@@ -1821,6 +2472,105 @@ export function createAdminRoutes() {
     await recordAuditLog(c.env, auth.user.id, auth.user.email, 'staff_user_created', 'admin_user', id, { role: assignedRole });
     return c.json({ id }, 201);
   });
+
+  const handleStaffPatch = async (c: Context<{ Bindings: Env }, '/security/staff/:id' | '/staff/:id'>) => {
+    const auth = await requireAdmin(c, { ownerOnly: true, requireReauth: true });
+    if (auth instanceof Response) return auth;
+    const id = c.req.param('id');
+    const existing = await c.env.DB.prepare(
+      `SELECT id, email, display_name, role, is_active FROM admin_users WHERE id = ?`
+    )
+      .bind(id)
+      .first<{ id: string; email: string; display_name: string; role: AdminRole; is_active: number }>();
+    if (!existing) return c.json({ error: 'Staff account not found' }, 404);
+
+    const body = (await c.req.json().catch(() => ({}))) as {
+      displayName?: string;
+      role?: AdminRole;
+      isActive?: boolean;
+      password?: string;
+    };
+
+    if (existing.id === auth.user.id && body.isActive === false) {
+      return c.json({ error: 'You cannot deactivate your own active Owner account.' }, 400);
+    }
+    if (existing.role === 'Owner' && body.role && body.role !== 'Owner') {
+      return c.json({ error: 'The Owner role cannot be downgraded.' }, 400);
+    }
+
+    const nextName = body.displayName !== undefined ? body.displayName.trim() || existing.display_name : existing.display_name;
+    const nextRole: AdminRole =
+      existing.role === 'Owner'
+        ? 'Owner'
+        : body.role && ['Admin', 'Product Manager', 'Order Manager'].includes(body.role)
+          ? body.role
+          : existing.role;
+    const nextActive = body.isActive !== undefined ? (body.isActive ? 1 : 0) : existing.is_active;
+    const now = nowUtcIso();
+
+    const stmts: D1PreparedStatement[] = [];
+    if (body.password && body.password.trim().length > 0) {
+      if (body.password.trim().length < 10) {
+        return c.json({ error: 'Replacement password must be at least 10 characters.' }, 400);
+      }
+      const { hash, salt } = await pbkdf2Hash(body.password.trim());
+      stmts.push(
+        c.env.DB.prepare(
+          `UPDATE admin_users SET display_name = ?, role = ?, is_active = ?, password_hash = ?, password_salt = ?, updated_at = ? WHERE id = ?`
+        ).bind(nextName, nextRole, nextActive, hash, salt, now, id)
+      );
+      stmts.push(c.env.DB.prepare(`DELETE FROM admin_sessions WHERE user_id = ?`).bind(id));
+    } else {
+      stmts.push(
+        c.env.DB.prepare(
+          `UPDATE admin_users SET display_name = ?, role = ?, is_active = ?, updated_at = ? WHERE id = ?`
+        ).bind(nextName, nextRole, nextActive, now, id)
+      );
+      if (nextActive === 0) {
+        stmts.push(c.env.DB.prepare(`DELETE FROM admin_sessions WHERE user_id = ?`).bind(id));
+      }
+    }
+
+    await c.env.DB.batch(stmts);
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'staff_user_updated', 'admin_user', id, {
+      role: nextRole,
+      isActive: nextActive === 1,
+      passwordReset: Boolean(body.password && body.password.trim().length >= 10),
+    });
+    return c.json({ ok: true });
+  };
+
+  const handleStaffDelete = async (c: Context<{ Bindings: Env }, '/security/staff/:id' | '/staff/:id'>) => {
+    const auth = await requireAdmin(c, { ownerOnly: true, requireReauth: true });
+    if (auth instanceof Response) return auth;
+    const id = c.req.param('id');
+    if (id === auth.user.id) {
+      return c.json({ error: 'You cannot delete your own account.' }, 400);
+    }
+    const existing = await c.env.DB.prepare(
+      `SELECT id, email, role FROM admin_users WHERE id = ?`
+    )
+      .bind(id)
+      .first<{ id: string; email: string; role: AdminRole }>();
+    if (!existing) return c.json({ error: 'Staff account not found' }, 404);
+    if (existing.role === 'Owner') {
+      return c.json({ error: 'Owner accounts cannot be deleted.' }, 400);
+    }
+    await c.env.DB.batch([
+      c.env.DB.prepare(`DELETE FROM admin_sessions WHERE user_id = ?`).bind(id),
+      c.env.DB.prepare(`DELETE FROM admin_users WHERE id = ?`).bind(id),
+    ]);
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'staff_user_deleted', 'admin_user', id, {
+      email: existing.email,
+      role: existing.role,
+    });
+    return c.json({ deleted: true });
+  };
+
+  admin.patch('/security/staff/:id', handleStaffPatch);
+  admin.delete('/security/staff/:id', handleStaffDelete);
+  admin.patch('/staff/:id', handleStaffPatch);
+  admin.delete('/staff/:id', handleStaffDelete);
 
   // --- Storage, Retention Engine & Backups/Restore ---
   admin.get('/storage', async (c) => {
@@ -1913,6 +2663,17 @@ export function createAdminRoutes() {
       return c.json({ outcome });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : 'Restore failed' }, 400);
+    }
+  });
+
+  admin.delete('/backups/:id', async (c) => {
+    const auth = await requireAdmin(c, { ownerOnly: true, requireReauth: true });
+    if (auth instanceof Response) return auth;
+    try {
+      await deleteBackupRun(c.env, c.req.param('id'), auth.user.id, auth.user.email);
+      return c.json({ deleted: true });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'Backup not found' }, 404);
     }
   });
 

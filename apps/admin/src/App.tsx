@@ -1,7 +1,6 @@
 import { Component, useCallback, useEffect, useState, type ErrorInfo, type ReactNode } from 'react';
 import {
   Activity,
-  BarChart3,
   Boxes,
   Database,
   ExternalLink,
@@ -9,6 +8,7 @@ import {
   Globe,
   HardDrive,
   History,
+  Images,
   LayoutDashboard,
   LayoutTemplate,
   LogOut,
@@ -26,27 +26,29 @@ import {
 } from 'lucide-react';
 import { adminFetch, buildStorefrontUrl, setMemorySessionToken, type AdminUser } from './api';
 import { AdminAuthScreen, ReauthModal } from './components/AuthScreens';
+import { ConfirmModal } from './components/ConfirmModal';
 import { DashboardAndAnalytics } from './sections/DashboardAndAnalytics';
 import { ProductsAndCatalog } from './sections/ProductsAndCatalog';
 import { OrdersAndCustomers } from './sections/OrdersAndCustomers';
 import { VisualBuilderAndDesign } from './sections/VisualBuilderAndDesign';
 import { MarketingPromosSettings } from './sections/MarketingPromosSettings';
 import { StorageRetentionBackup } from './sections/StorageRetentionBackup';
+import { MediaLibraryView } from './sections/MediaLibraryView';
 
-type AdminTab =
+export type AdminTab =
   | 'dashboard'
+  | 'orders'
+  | 'customers'
   | 'products'
   | 'categories'
   | 'inventory'
-  | 'orders'
-  | 'customers'
+  | 'media'
   | 'discounts'
+  | 'marketing'
   | 'builder'
   | 'header_footer'
   | 'pages_content'
-  | 'marketing'
   | 'seo'
-  | 'analytics'
   | 'activity'
   | 'features'
   | 'security'
@@ -54,27 +56,68 @@ type AdminTab =
   | 'storage_retention'
   | 'backups';
 
-const NAV_ITEMS: Array<{ id: AdminTab; label: string; group: string; icon: typeof LayoutDashboard }> = [
-  { id: 'dashboard', label: '1. Dashboard', group: 'Overview', icon: LayoutDashboard },
-  { id: 'analytics', label: '13. Analytics', group: 'Overview', icon: BarChart3 },
-  { id: 'orders', label: '5. Orders & Payments', group: 'Operations', icon: Package },
-  { id: 'customers', label: '6. Retained Customers', group: 'Operations', icon: Users },
-  { id: 'products', label: '2. Products & Reviews', group: 'Catalogue', icon: Boxes },
-  { id: 'categories', label: '3. Categories', group: 'Catalogue', icon: Tags },
-  { id: 'inventory', label: '4. Inventory & Stock', group: 'Catalogue', icon: Activity },
-  { id: 'discounts', label: '7. Discounts & Coupons', group: 'Growth', icon: Percent },
-  { id: 'marketing', label: '11. Marketing & Emails', group: 'Growth', icon: Mail },
-  { id: 'builder', label: '8. Visual Builder', group: 'Storefront Design', icon: Paintbrush },
-  { id: 'header_footer', label: '9. Header & Footer', group: 'Storefront Design', icon: LayoutTemplate },
-  { id: 'pages_content', label: '10. Pages & Content', group: 'Storefront Design', icon: FileEdit },
-  { id: 'seo', label: '12. SEO Settings', group: 'Storefront Design', icon: Globe },
-  { id: 'activity', label: '14. Activity & Versions', group: 'System', icon: History },
-  { id: 'features', label: '15. Feature Flags', group: 'System', icon: Sliders },
-  { id: 'security', label: '16. Security & Access', group: 'System', icon: Shield },
-  { id: 'settings', label: '17. Store Settings', group: 'System', icon: Settings },
-  { id: 'storage_retention', label: '18. Storage & Retention', group: 'System', icon: HardDrive },
-  { id: 'backups', label: '19. Backups & Restore', group: 'System', icon: Database },
+const NAV_GROUPS: Array<{
+  header: string;
+  items: Array<{ id: AdminTab; label: string; icon: typeof LayoutDashboard }>;
+}> = [
+  {
+    header: 'OVERVIEW',
+    items: [{ id: 'dashboard', label: '1. Dashboard & Analytics', icon: LayoutDashboard }],
+  },
+  {
+    header: 'OPERATIONS',
+    items: [
+      { id: 'orders', label: '2. Orders & Payments', icon: Package },
+      { id: 'customers', label: '3. Retained Customers', icon: Users },
+    ],
+  },
+  {
+    header: 'CATALOGUE',
+    items: [
+      { id: 'products', label: '4. Products & Reviews', icon: Boxes },
+      { id: 'categories', label: '5. Categories', icon: Tags },
+      { id: 'inventory', label: '6. Inventory & Stock', icon: Activity },
+      { id: 'media', label: '7. Media Library', icon: Images },
+    ],
+  },
+  {
+    header: 'GROWTH',
+    items: [
+      { id: 'discounts', label: '8. Discounts & Coupons', icon: Percent },
+      { id: 'marketing', label: '9. Marketing & Subscribers', icon: Mail },
+    ],
+  },
+  {
+    header: 'STOREFRONT DESIGN',
+    items: [
+      { id: 'builder', label: '10. Visual Builder', icon: Paintbrush },
+      { id: 'header_footer', label: '11. Header & Footer', icon: LayoutTemplate },
+      { id: 'pages_content', label: '12. Pages & Content', icon: FileEdit },
+      { id: 'seo', label: '13. SEO Settings', icon: Globe },
+    ],
+  },
+  {
+    header: 'SYSTEM',
+    items: [
+      { id: 'activity', label: '14. Activity & Versions', icon: History },
+      { id: 'features', label: '15. Feature Flags', icon: Sliders },
+      { id: 'security', label: '16. Security & Access', icon: Shield },
+      { id: 'settings', label: '17. Store Settings', icon: Settings },
+      { id: 'storage_retention', label: '18. Storage & Retention', icon: HardDrive },
+      { id: 'backups', label: '19. Backups & Restore', icon: Database },
+    ],
+  },
 ];
+
+const ALL_TABS = new Set<AdminTab>(NAV_GROUPS.flatMap((g) => g.items.map((i) => i.id)));
+const DESIGN_TABS = new Set<AdminTab>(['builder', 'header_footer', 'pages_content', 'seo']);
+
+function readTabFromHash(): AdminTab {
+  if (typeof window === 'undefined') return 'dashboard';
+  const raw = window.location.hash.replace(/^#\/?/, '').trim().toLowerCase();
+  if (raw === 'analytics') return 'dashboard';
+  return ALL_TABS.has(raw as AdminTab) ? (raw as AdminTab) : 'dashboard';
+}
 
 class AdminErrorBoundary extends Component<
   { children: ReactNode },
@@ -125,8 +168,10 @@ export function App() {
   } | null>(null);
   const [user, setUser] = useState<AdminUser | null>(null);
   const [checking, setChecking] = useState(true);
-  const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
+  const [activeTab, setActiveTab] = useState<AdminTab>(() => readTabFromHash());
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [builderDirty, setBuilderDirty] = useState(false);
+  const [pendingTab, setPendingTab] = useState<AdminTab | null>(null);
 
   const [authError, setAuthError] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
@@ -185,6 +230,53 @@ export function App() {
     void loadSession();
   }, [loadSession]);
 
+  const applyTab = useCallback((next: AdminTab) => {
+    setActiveTab(next);
+    setMobileMenuOpen(false);
+    if (typeof window !== 'undefined') {
+      const targetHash = `#/${next}`;
+      if (window.location.hash !== targetHash) {
+        window.location.hash = targetHash;
+      }
+    }
+  }, []);
+
+  const navigateToTab = useCallback(
+    (rawNext: string) => {
+      const next: AdminTab = rawNext === 'analytics' ? 'dashboard' : ALL_TABS.has(rawNext as AdminTab) ? (rawNext as AdminTab) : 'dashboard';
+      if (next === activeTab) {
+        setMobileMenuOpen(false);
+        return;
+      }
+      if (builderDirty && DESIGN_TABS.has(activeTab) && !DESIGN_TABS.has(next)) {
+        setPendingTab(next);
+        setMobileMenuOpen(false);
+        return;
+      }
+      applyTab(next);
+    },
+    [activeTab, builderDirty, applyTab]
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!window.location.hash) {
+      window.history.replaceState(null, '', `#/${activeTab}`);
+    }
+    const onHashChange = () => {
+      const next = readTabFromHash();
+      if (next !== activeTab) {
+        if (builderDirty && DESIGN_TABS.has(activeTab) && !DESIGN_TABS.has(next)) {
+          setPendingTab(next);
+        } else {
+          setActiveTab(next);
+        }
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [activeTab, builderDirty]);
+
   const handleRequireReauth = useCallback((retryAction: () => Promise<void>) => {
     setPendingRetry(() => retryAction);
     setReauthOpen(true);
@@ -219,16 +311,21 @@ export function App() {
     );
   }
 
-  const visibleNavItems = NAV_ITEMS.filter((item) => {
+  const allowedForRole = (id: AdminTab): boolean => {
     if (user.role === 'Owner' || user.role === 'Admin') return true;
     if (user.role === 'Product Manager') {
-      return ['dashboard', 'analytics', 'products', 'categories', 'inventory'].includes(item.id);
+      return ['dashboard', 'products', 'categories', 'inventory', 'media'].includes(id);
     }
     if (user.role === 'Order Manager') {
-      return ['dashboard', 'analytics', 'orders', 'customers'].includes(item.id);
+      return ['dashboard', 'orders', 'customers'].includes(id);
     }
-    return item.id === 'dashboard';
-  });
+    return id === 'dashboard';
+  };
+
+  const visibleGroups = NAV_GROUPS.map((g) => ({
+    header: g.header,
+    items: g.items.filter((item) => allowedForRole(item.id)),
+  })).filter((g) => g.items.length > 0);
 
   const sidebarContent = (
     <div className="flex flex-col h-full bg-[#09090B] border-r border-[#27272A]">
@@ -242,33 +339,41 @@ export function App() {
         <button
           type="button"
           onClick={() => setMobileMenuOpen(false)}
-          className="lg:hidden p-1 text-[#A1A1AA] hover:text-white"
+          className="lg:hidden p-1 text-[#A1A1AA] hover:text-white cursor-pointer"
+          aria-label="Close navigation"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
-      <nav className="flex-1 overflow-y-auto p-3 space-y-1">
-        {visibleNavItems.map((item) => {
-          const Icon = item.icon;
-          const active = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                setActiveTab(item.id);
-                setMobileMenuOpen(false);
-              }}
-              className={`w-full px-3 py-2 text-left text-xs flex items-center gap-2.5 transition-colors cursor-pointer ${
-                active ? 'bg-[#EAEAEA] text-[#09090B] font-semibold' : 'text-[#D4D4D8] hover:bg-[#18181C] hover:text-white'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{item.label}</span>
-            </button>
-          );
-        })}
+      <nav className="flex-1 overflow-y-auto p-3 space-y-4">
+        {visibleGroups.map((group) => (
+          <div key={group.header} className="space-y-1">
+            <p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-[#71717A]">
+              {group.header}
+            </p>
+            {group.items.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => navigateToTab(item.id)}
+                  className={`w-full px-3 py-2 text-left text-xs flex items-center gap-2.5 transition-colors cursor-pointer ${
+                    active ? 'bg-[#EAEAEA] text-[#09090B] font-semibold' : 'text-[#D4D4D8] hover:bg-[#18181C] hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                  {builderDirty && DESIGN_TABS.has(item.id) && active && (
+                    <span className="ml-auto w-1.5 h-1.5 rounded-full bg-[#F59E0B] shrink-0" title="Unsaved edits" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        ))}
       </nav>
 
       <div className="p-3 border-t border-[#27272A] space-y-2 text-xs">
@@ -330,21 +435,26 @@ export function App() {
             <span className="text-[11px] text-[#71717A]">{user.role}</span>
           </header>
 
-          <main className="p-5 sm:p-7 max-w-[1440px] w-full mx-auto">
-            {(activeTab === 'dashboard' || activeTab === 'analytics') && (
-              <DashboardAndAnalytics mode={activeTab} onNavigate={(t) => setActiveTab(t as AdminTab)} />
+          <main className="p-4 sm:p-7 max-w-[1440px] w-full mx-auto">
+            {activeTab === 'dashboard' && (
+              <DashboardAndAnalytics onNavigate={navigateToTab} />
             )}
             {(activeTab === 'products' || activeTab === 'categories' || activeTab === 'inventory') && (
-              <ProductsAndCatalog mode={activeTab} />
+              <ProductsAndCatalog mode={activeTab} user={user} />
             )}
+            {activeTab === 'media' && <MediaLibraryView user={user} />}
             {(activeTab === 'orders' || activeTab === 'customers') && (
-              <OrdersAndCustomers mode={activeTab} onRequireReauth={handleRequireReauth} />
+              <OrdersAndCustomers mode={activeTab} user={user} onRequireReauth={handleRequireReauth} />
             )}
             {(activeTab === 'builder' ||
               activeTab === 'header_footer' ||
               activeTab === 'pages_content' ||
               activeTab === 'seo') && (
-              <VisualBuilderAndDesign mode={activeTab} onRequireReauth={handleRequireReauth} />
+              <VisualBuilderAndDesign
+                mode={activeTab}
+                onRequireReauth={handleRequireReauth}
+                onDirtyChange={setBuilderDirty}
+              />
             )}
             {(activeTab === 'discounts' ||
               activeTab === 'marketing' ||
@@ -360,10 +470,31 @@ export function App() {
               />
             )}
             {(activeTab === 'storage_retention' || activeTab === 'backups') && (
-              <StorageRetentionBackup mode={activeTab} onRequireReauth={handleRequireReauth} />
+              <StorageRetentionBackup
+                mode={activeTab}
+                user={user}
+                onNavigate={navigateToTab}
+                onRequireReauth={handleRequireReauth}
+              />
             )}
           </main>
         </div>
+
+        <ConfirmModal
+          open={Boolean(pendingTab)}
+          title="Discard unsaved Storefront Design edits?"
+          description="You have unsaved changes in Storefront Design. Leaving this area will discard those unsaved edits."
+          confirmLabel="Discard & Leave"
+          cancelLabel="Stay Here"
+          tone="warning"
+          onCancel={() => setPendingTab(null)}
+          onConfirm={() => {
+            const target = pendingTab;
+            setPendingTab(null);
+            setBuilderDirty(false);
+            if (target) applyTab(target);
+          }}
+        />
 
         <ReauthModal
           open={reauthOpen}

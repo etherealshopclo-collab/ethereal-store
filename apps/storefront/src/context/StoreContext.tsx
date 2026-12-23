@@ -32,9 +32,18 @@ export interface StoredCartItem {
   quantity: number;
 }
 
+export interface StoreCategory {
+  id: string;
+  name: string;
+  slug: string;
+  description?: string;
+  sort_order?: number;
+}
+
 interface StoreContextValue {
   bundle: SiteBundle;
   products: Product[];
+  categories: StoreCategory[];
   loading: boolean;
   error: string | null;
   isPreviewMode: boolean;
@@ -85,6 +94,7 @@ const API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '
 interface StoreCachePayload {
   bundle: SiteBundle;
   products: Product[];
+  categories?: StoreCategory[];
   cachedAt: number;
 }
 
@@ -99,6 +109,7 @@ function readStoreCache(): StoreCachePayload | null {
     return {
       bundle: parsed.bundle,
       products: parsed.products,
+      categories: Array.isArray(parsed.categories) ? parsed.categories : [],
       cachedAt: typeof parsed.cachedAt === 'number' ? parsed.cachedAt : 0,
     };
   } catch {
@@ -106,11 +117,12 @@ function readStoreCache(): StoreCachePayload | null {
   }
 }
 
-function writeStoreCache(bundle: SiteBundle, products: Product[]): void {
+function writeStoreCache(bundle: SiteBundle, products: Product[], categories: StoreCategory[]): void {
   try {
     const payload: StoreCachePayload = {
       bundle,
       products,
+      categories,
       cachedAt: Date.now(),
     };
     localStorage.setItem(STORE_CACHE_KEY, JSON.stringify(payload));
@@ -143,6 +155,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const [bundle, setBundle] = useState<SiteBundle>(initialCache?.bundle ?? FALLBACK_BUNDLE);
   const [products, setProducts] = useState<Product[]>(initialCache?.products ?? []);
+  const [categories, setCategories] = useState<StoreCategory[]>(initialCache?.categories ?? []);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -180,11 +193,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
       }
-      const data = (await res.json()) as { bundle: SiteBundle; products: Product[] };
+      const data = (await res.json()) as {
+        bundle: SiteBundle;
+        products: Product[];
+        categories?: StoreCategory[];
+      };
       if (data.bundle) setBundle(data.bundle);
       if (Array.isArray(data.products)) setProducts(data.products);
+      const nextCategories = Array.isArray(data.categories) ? data.categories : [];
+      setCategories(nextCategories);
       if (!isPreviewMode && data.bundle && Array.isArray(data.products)) {
-        writeStoreCache(data.bundle, data.products);
+        writeStoreCache(data.bundle, data.products, nextCategories);
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -311,6 +330,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       value={{
         bundle,
         products,
+        categories,
         loading,
         error,
         isPreviewMode,

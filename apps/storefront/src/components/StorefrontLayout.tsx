@@ -38,10 +38,13 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
       : customDesktopLogo;
 
   useEffect(() => {
-    if (!faviconUrl) return;
-    let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
-    if (!link) {
-      link = document.createElement('link');
+    const existing = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    if (!faviconUrl) {
+      if (existing) existing.remove();
+      return;
+    }
+    const link = existing ?? document.createElement('link');
+    if (!existing) {
       link.rel = 'icon';
       document.head.appendChild(link);
     }

@@ -31,6 +31,17 @@ function sanitizeHeaderValue(value: string): string {
   return value.replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim();
 }
 
+function isLoopbackHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  return (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.startsWith('127.') ||
+    host.endsWith('.localhost')
+  );
+}
+
 function isBlockedHostname(hostname: string, allowLoopbackHttp: boolean): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (!host) return true;
@@ -40,13 +51,7 @@ function isBlockedHostname(hostname: string, allowLoopbackHttp: boolean): boolea
     return true;
   }
 
-  const isLoopback =
-    host === 'localhost' ||
-    host === '0.0.0.0' ||
-    host === '::1' ||
-    host.startsWith('127.') ||
-    host.endsWith('.localhost');
-  if (isLoopback) {
+  if (isLoopbackHostname(host)) {
     return !allowLoopbackHttp;
   }
 
@@ -86,7 +91,7 @@ export function validateNtfyServerUrl(raw: string, isProduction: boolean): strin
   return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
 }
 
-export function validateNtfyClickUrl(raw: string): string | null {
+export function validateNtfyClickUrl(raw: string, allowLoopbackHttp = false): string | null {
   const trimmed = (raw || '').trim();
   if (!trimmed) return null;
   let parsed: URL;
@@ -95,10 +100,15 @@ export function validateNtfyClickUrl(raw: string): string | null {
   } catch {
     return null;
   }
-  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+  if (parsed.username || parsed.password) {
     return null;
   }
-  if (isBlockedHostname(parsed.hostname, false)) {
+  if (parsed.protocol === 'http:') {
+    if (!allowLoopbackHttp || !isLoopbackHostname(parsed.hostname)) return null;
+  } else if (parsed.protocol !== 'https:') {
+    return null;
+  }
+  if (isBlockedHostname(parsed.hostname, allowLoopbackHttp)) {
     return null;
   }
   return parsed.toString();
@@ -220,7 +230,7 @@ export async function resolveEffectiveNtfyConfig(env: Env): Promise<{
     serverUrl: validateNtfyServerUrl(rawServer, isProd),
     topic: validateNtfyTopic(rawTopic),
     token,
-    clickUrl: validateNtfyClickUrl(rawClick),
+    clickUrl: validateNtfyClickUrl(rawClick, !isProd),
   };
 }
 
@@ -259,7 +269,7 @@ export async function sendNtfyMessage(
       return { ok: false, error: 'Invalid or missing ntfy topic (use 3-128 letters, numbers, hyphens, or underscores).' };
     }
 
-    const clickUrl = validateNtfyClickUrl(rawClick);
+    const clickUrl = validateNtfyClickUrl(rawClick, !isProd);
     const headers: Record<string, string> = {
       Title: sanitizeHeaderValue(payload.title),
       Priority: priorityHeaderValue(payload.priority),

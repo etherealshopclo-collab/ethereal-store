@@ -1,31 +1,37 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { DEFAULT_PAGES } from '@ethereal/shared';
 import { useStore } from '../context/StoreContext';
 import { ProductCard } from '../components/ProductCard';
 import { PageSectionRenderer } from '../components/PageSectionRenderer';
+import { usePageSeo } from '../components/usePageSeo';
 
 export function ShopPage() {
-  const { bundle, products, loading, resolveMediaUrl, t } = useStore();
+  const { bundle, products, categories, loading, resolveMediaUrl, t } = useStore();
   const [searchParams, setSearchParams] = useSearchParams();
   const query = (searchParams.get('q') || '').trim();
-  const [selectedTag, setSelectedTag] = useState<string>('all');
+  const [selectedFilter, setSelectedFilter] = useState<string>('all');
 
   const shopPage =
     bundle.pages.find((p) => p.slug === '/shop') ?? DEFAULT_PAGES.find((p) => p.slug === '/shop')!;
 
-  useEffect(() => {
-    document.title = shopPage.seoTitle || 'Shop — ETHEREAL';
-  }, [shopPage.seoTitle]);
+  usePageSeo({
+    title: shopPage.seoTitle || 'Shop — ETHEREAL',
+    description: shopPage.seoDescription,
+    ogImageUrl: resolveMediaUrl(shopPage.ogImageMediaId, false),
+  });
 
   const bannerDesktop = resolveMediaUrl(shopPage.bannerMediaId, false);
   const bannerMobile = resolveMediaUrl(shopPage.bannerMobileMediaId || shopPage.bannerMediaId, true);
 
-  const availableTags = useMemo(() => {
+  const filterOptions = useMemo(() => {
+    if (categories.length > 0) {
+      return categories.map((c) => ({ value: `cat:${c.id}`, label: c.name, id: c.id, name: c.name }));
+    }
     const tags = new Set<string>();
     products.forEach((p) => p.tags.forEach((tag) => tags.add(tag)));
-    return Array.from(tags);
-  }, [products]);
+    return Array.from(tags).map((tag) => ({ value: `tag:${tag}`, label: tag, id: null as string | null, name: tag }));
+  }, [categories, products]);
 
   const filteredProducts = useMemo(() => {
     const qLower = query.toLowerCase();
@@ -35,11 +41,24 @@ export function ShopPage() {
         p.name.toLowerCase().includes(qLower) ||
         p.description.toLowerCase().includes(qLower) ||
         p.tags.some((tag) => tag.toLowerCase().includes(qLower));
-      const matchesTag =
-        !bundle.featureFlags.categoriesEnabled || selectedTag === 'all' || p.tags.includes(selectedTag);
-      return matchesQ && matchesTag;
+      let matchesFilter = true;
+      if (bundle.featureFlags.categoriesEnabled && selectedFilter !== 'all') {
+        if (selectedFilter.startsWith('cat:')) {
+          const catId = selectedFilter.slice(4);
+          const matchedCat = categories.find((c) => c.id === catId);
+          matchesFilter =
+            p.categoryId === catId ||
+            (!p.categoryId && matchedCat
+              ? p.tags.some((tag) => tag.toLowerCase() === matchedCat.name.toLowerCase() || tag.toLowerCase() === matchedCat.slug.toLowerCase())
+              : false);
+        } else if (selectedFilter.startsWith('tag:')) {
+          const tag = selectedFilter.slice(4);
+          matchesFilter = p.tags.includes(tag);
+        }
+      }
+      return matchesQ && matchesFilter;
     });
-  }, [products, query, bundle.featureFlags.categoriesEnabled, selectedTag]);
+  }, [products, categories, query, bundle.featureFlags.categoriesEnabled, selectedFilter]);
 
   const colsDesktop = bundle.theme.shopGridColumnsDesktop || 4;
   const gridClass =
@@ -109,27 +128,27 @@ export function ShopPage() {
               </div>
             )}
 
-            {bundle.featureFlags.categoriesEnabled && availableTags.length > 0 && (
+            {bundle.featureFlags.categoriesEnabled && filterOptions.length > 0 && (
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setSelectedTag('all')}
+                  onClick={() => setSelectedFilter('all')}
                   className={`px-3 py-1 text-xs border ${
-                    selectedTag === 'all' ? 'border-white text-white' : 'border-[#27272A] text-[#A1A1AA]'
+                    selectedFilter === 'all' ? 'border-white text-white' : 'border-[#27272A] text-[#A1A1AA]'
                   }`}
                 >
                   All
                 </button>
-                {availableTags.map((tag) => (
+                {filterOptions.map((opt) => (
                   <button
-                    key={tag}
+                    key={opt.value}
                     type="button"
-                    onClick={() => setSelectedTag(tag)}
+                    onClick={() => setSelectedFilter(opt.value)}
                     className={`px-3 py-1 text-xs border ${
-                      selectedTag === tag ? 'border-white text-white' : 'border-[#27272A] text-[#A1A1AA]'
+                      selectedFilter === opt.value ? 'border-white text-white' : 'border-[#27272A] text-[#A1A1AA]'
                     }`}
                   >
-                    {tag}
+                    {opt.label}
                   </button>
                 ))}
               </div>
@@ -157,7 +176,7 @@ export function ShopPage() {
             <button
               type="button"
               onClick={() => {
-                setSelectedTag('all');
+                setSelectedFilter('all');
                 setSearchParams({});
               }}
               className="px-5 py-2 border border-[#71717A] text-xs uppercase tracking-widest text-white hover:bg-white hover:text-black transition-colors"

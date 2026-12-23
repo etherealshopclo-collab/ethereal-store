@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Cloud, Database, Download, HardDrive, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, Cloud, Database, Download, HardDrive, RefreshCw, RotateCcw, ShieldCheck, Trash2 } from 'lucide-react';
 import { formatKarachiDateTime, type StorageReport } from '@ethereal/shared';
-import { adminFetch, API_BASE, getMemorySessionToken } from '../api';
-import { MediaPickerModal } from '../components/MediaPickerModal';
+import { adminFetch, API_BASE, getMemorySessionToken, type AdminUser } from '../api';
+import { ConfirmModal } from '../components/ConfirmModal';
 
 export function StorageRetentionBackup({
   mode,
+  user,
+  onNavigate,
   onRequireReauth,
 }: {
   mode: 'storage_retention' | 'backups';
+  user: AdminUser;
+  onNavigate: (tab: string) => void;
   onRequireReauth: (retryAction: () => Promise<void>) => void;
 }) {
+  const isOwner = user.role === 'Owner';
   const [storage, setStorage] = useState<StorageReport | null>(null);
   const [runs, setRuns] = useState<
     Array<{
@@ -66,7 +71,8 @@ export function StorageRetentionBackup({
   >([]);
   const [policyNote, setPolicyNote] = useState('');
   const [restoreConfirmId, setRestoreConfirmId] = useState<string | null>(null);
-  const [mediaOpen, setMediaOpen] = useState(false);
+  const [deleteBackupId, setDeleteBackupId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -133,27 +139,26 @@ export function StorageRetentionBackup({
   };
 
   if (mode === 'storage_retention') {
-    const d1Pct = storage ? Math.min(100, Math.round((storage.d1EstimatedMb / storage.d1TargetMb) * 100)) : 0;
-    const b2Pct = storage ? Math.min(100, Math.round((storage.b2EstimatedMb / 10240) * 100)) : 0;
+    const d1Pct = storage ? Math.min(100, Math.round((storage.d1EstimatedMb / Math.max(1, storage.d1TargetMb)) * 100)) : 0;
 
     return (
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 style={{ fontFamily: '"Cinzel", Georgia, serif' }} className="text-2xl text-white">
-              Storage & 30-Day Data Retention Manager
+              18. Storage &amp; Retention
             </h1>
             <p className="text-xs text-[#A1A1AA]">
               Cloudflare D1, Cloudinary Media, and Backblaze B2 Private Storage monitor + strict 30-day receipt PII cleanup.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setMediaOpen(true)}
+              onClick={() => onNavigate('media')}
               className="px-3.5 py-2 border border-[#3F3F46] text-xs text-white hover:border-white cursor-pointer"
             >
-              Manage Media Library
+              Open 7. Media Library
             </button>
             <button
               type="button"
@@ -211,9 +216,11 @@ export function StorageRetentionBackup({
               <p className="text-xl font-semibold text-white tabular-nums">
                 {storage.b2EstimatedMb.toFixed(3)} MB · {storage.b2BackupsCount} backups · {storage.b2ProofsCount} proofs
               </p>
-              <div className="w-full h-2 bg-[#18181C]">
-                <div className="h-full bg-[#EAEAEA]" style={{ width: `${b2Pct}%` }} />
-              </div>
+              <p className="text-[11px] text-[#A1A1AA]">
+                {storage.b2VerifiedLimitMb !== null
+                  ? `Quota: ${storage.b2EstimatedMb.toFixed(2)} MB / ${storage.b2VerifiedLimitMb} MB`
+                  : 'Verify exact B2 account quota in your Backblaze Console.'}
+              </p>
               <p className="text-[11px] text-[#71717A]">
                 Safe Mode: <strong className="text-white">{storage.safeModeActive ? 'ACTIVE' : 'Inactive'}</strong> ·{' '}
                 {storage.b2LimitNote}
@@ -327,13 +334,6 @@ export function StorageRetentionBackup({
             </div>
           </div>
         </div>
-
-        <MediaPickerModal
-          open={mediaOpen}
-          title="Cloudinary Media Library & Usage Guard"
-          onClose={() => setMediaOpen(false)}
-          onSelect={() => setMediaOpen(false)}
-        />
       </div>
     );
   }
@@ -351,21 +351,34 @@ export function StorageRetentionBackup({
   };
 
   const downloadSanitizedExport = async () => {
-    const tok = getMemorySessionToken();
-    const res = await fetch(`${API_BASE}/admin/backups/export-sanitized`, {
-      credentials: 'include',
-      headers: tok ? { Authorization: `Bearer ${tok}` } : {},
-    });
-    const text = await res.text();
-    const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `ethereal-owner-export-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(a.href);
+    setErr(null);
+    setMsg(null);
+    try {
+      const tok = getMemorySessionToken();
+      const res = await fetch(`${API_BASE}/admin/backups/export-sanitized`, {
+        credentials: 'include',
+        headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => null);
+        throw new Error((errBody as { error?: string } | null)?.error || `Export failed (HTTP ${res.status})`);
+      }
+      const text = await res.text();
+      const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `ethereal-owner-export-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      setMsg('Sanitized owner export downloaded.');
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Unable to export sanitized JSON.');
+    }
   };
 
   const restoreBackup = async (backupId: string) => {
+    setBusy(true);
+    setErr(null);
     try {
       const res = await adminFetch<{ outcome: { replayedTombstones: number } }>(
         `/admin/backups/${backupId}/restore`,
@@ -382,10 +395,36 @@ export function StorageRetentionBackup({
     } catch (e: unknown) {
       const apiErr = e as { code?: string; message?: string };
       if (apiErr.code === 'REAUTH_REQUIRED') {
+        setRestoreConfirmId(null);
         onRequireReauth(() => restoreBackup(backupId));
         return;
       }
       setErr(apiErr.message || 'Restore failed.');
+      setRestoreConfirmId(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteBackup = async (backupId: string) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await adminFetch(`/admin/backups/${backupId}`, { method: 'DELETE' });
+      setDeleteBackupId(null);
+      setMsg('Backup snapshot and manifest permanently removed.');
+      await loadData();
+    } catch (e: unknown) {
+      const apiErr = e as { code?: string; message?: string };
+      if (apiErr.code === 'REAUTH_REQUIRED') {
+        setDeleteBackupId(null);
+        onRequireReauth(() => deleteBackup(backupId));
+        return;
+      }
+      setErr(apiErr.message || 'Failed to delete backup.');
+      setDeleteBackupId(null);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -394,7 +433,7 @@ export function StorageRetentionBackup({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 style={{ fontFamily: '"Cinzel", Georgia, serif' }} className="text-2xl text-white">
-            Backup & Restore Manager
+            19. Backups &amp; Restore
           </h1>
           <p className="text-xs text-[#A1A1AA]">
             AES-256-GCM encrypted D1 snapshots on private Backblaze B2 (7-day rolling cap) + SHA-256 manifests + purge-manifest replay.
@@ -435,40 +474,23 @@ export function StorageRetentionBackup({
               <th className="p-3">Size</th>
               <th className="p-3">Auto-Expires (7-Day Cap)</th>
               <th className="p-3">By</th>
-              <th className="p-3 text-right">Restore</th>
+              <th className="p-3 text-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[#1C1C21]">
             {backups.map((b) => (
               <tr key={b.id}>
-                <td className="p-3 text-white">{formatKarachiDateTime(b.created_at)}</td>
+                <td className="p-3 text-white whitespace-nowrap">{formatKarachiDateTime(b.created_at)}</td>
                 <td className="p-3 uppercase">{b.backup_type}</td>
                 <td className="p-3 uppercase text-[#A1A1AA]">{b.storage_provider || 'b2'}</td>
                 <td className="p-3 font-mono text-[11px] text-[#A1A1AA]">
                   {b.checksum_sha256 ? `${b.checksum_sha256.slice(0, 12)}…` : 'Legacy'}
                 </td>
-                <td className="p-3 tabular-nums text-[#A1A1AA]">{Math.max(1, Math.round(b.size_bytes / 1024))} KB</td>
-                <td className="p-3 text-[#A1A1AA]">{formatKarachiDateTime(b.expires_at)}</td>
+                <td className="p-3 tabular-nums text-[#A1A1AA] whitespace-nowrap">{Math.max(1, Math.round(b.size_bytes / 1024))} KB</td>
+                <td className="p-3 text-[#A1A1AA] whitespace-nowrap">{formatKarachiDateTime(b.expires_at)}</td>
                 <td className="p-3 text-[#A1A1AA]">{b.created_by}</td>
-                <td className="p-3 text-right">
-                  {restoreConfirmId === b.id ? (
-                    <div className="inline-flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => void restoreBackup(b.id)}
-                        className="px-2.5 py-1 bg-[#EF4444] text-white text-[11px] font-semibold cursor-pointer"
-                      >
-                        Confirm Overwrite & Replay Purges
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRestoreConfirmId(null)}
-                        className="px-2 py-1 border border-[#3F3F46] text-[11px] text-[#D4D4D8] cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  ) : (
+                <td className="p-3 text-right whitespace-nowrap">
+                  <div className="inline-flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setRestoreConfirmId(b.id)}
@@ -476,7 +498,17 @@ export function StorageRetentionBackup({
                     >
                       <RotateCcw className="w-3 h-3" /> Restore
                     </button>
-                  )}
+                    {isOwner && (
+                      <button
+                        type="button"
+                        onClick={() => setDeleteBackupId(b.id)}
+                        className="px-2 py-1 border border-[#7F1D1D] text-[11px] text-[#FCA5A5] hover:bg-[#2A0E0E] inline-flex items-center gap-1 cursor-pointer"
+                        title="Delete snapshot & manifest"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
                 </td>
               </tr>
             ))}
@@ -490,6 +522,32 @@ export function StorageRetentionBackup({
           </tbody>
         </table>
       </div>
+
+      <ConfirmModal
+        open={Boolean(restoreConfirmId)}
+        title="Restore database from backup?"
+        description="A safety pre-restore snapshot will be created automatically before overwriting D1. All purge-manifest tombstones and 30-day retention rules will be replayed immediately after restore. Requires Owner re-authentication."
+        confirmLabel="Overwrite & Restore"
+        tone="warning"
+        busy={busy}
+        onCancel={() => setRestoreConfirmId(null)}
+        onConfirm={() => {
+          if (restoreConfirmId) void restoreBackup(restoreConfirmId);
+        }}
+      />
+
+      <ConfirmModal
+        open={Boolean(deleteBackupId)}
+        title="Delete backup snapshot permanently?"
+        description="This deletes both the encrypted snapshot file and its SHA-256 manifest from private Backblaze B2 storage and D1. This cannot be undone."
+        confirmLabel="Delete Snapshot"
+        tone="danger"
+        busy={busy}
+        onCancel={() => setDeleteBackupId(null)}
+        onConfirm={() => {
+          if (deleteBackupId) void deleteBackup(deleteBackupId);
+        }}
+      />
     </div>
   );
 }

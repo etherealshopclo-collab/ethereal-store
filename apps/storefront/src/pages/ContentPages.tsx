@@ -1,8 +1,8 @@
-import { useEffect } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { DEFAULT_PAGES } from '@ethereal/shared';
 import { useStore } from '../context/StoreContext';
 import { PageSectionRenderer } from '../components/PageSectionRenderer';
+import { usePageSeo } from '../components/usePageSeo';
 
 function PageBanner({
   title,
@@ -16,11 +16,8 @@ function PageBanner({
   bannerMobileMediaId?: string | null;
 }) {
   const { bundle, resolveMediaUrl } = useStore();
-  const desktopBanner = resolveMediaUrl(bannerMediaId || 'media-banner-shop', false);
-  const mobileBanner = resolveMediaUrl(
-    bannerMobileMediaId || bannerMediaId || 'media-banner-shop',
-    true
-  );
+  const desktopBanner = resolveMediaUrl(bannerMediaId, false);
+  const mobileBanner = resolveMediaUrl(bannerMobileMediaId || bannerMediaId, true);
   return (
     <section className="relative overflow-hidden border-b border-[#27272A] min-h-[180px] flex items-center">
       {(desktopBanner || mobileBanner) && (
@@ -55,11 +52,13 @@ function PageBanner({
 }
 
 export function AboutPage() {
-  const { bundle, t } = useStore();
+  const { bundle, resolveMediaUrl, t } = useStore();
   const page = bundle.pages.find((p) => p.slug === '/about') ?? DEFAULT_PAGES.find((p) => p.slug === '/about')!;
-  useEffect(() => {
-    document.title = page.seoTitle || 'About — ETHEREAL';
-  }, [page.seoTitle]);
+  usePageSeo({
+    title: page.seoTitle || 'About — ETHEREAL',
+    description: page.seoDescription,
+    ogImageUrl: resolveMediaUrl(page.ogImageMediaId, false),
+  });
 
   return (
     <div>
@@ -81,11 +80,13 @@ export function AboutPage() {
 }
 
 export function ContactPage() {
-  const { bundle, t } = useStore();
+  const { bundle, resolveMediaUrl, t } = useStore();
   const page = bundle.pages.find((p) => p.slug === '/contact') ?? DEFAULT_PAGES.find((p) => p.slug === '/contact');
-  useEffect(() => {
-    document.title = page?.seoTitle || 'Contact — ETHEREAL';
-  }, [page?.seoTitle]);
+  usePageSeo({
+    title: page?.seoTitle || 'Contact — ETHEREAL',
+    description: page?.seoDescription,
+    ogImageUrl: resolveMediaUrl(page?.ogImageMediaId, false),
+  });
 
   const waClean = bundle.footer.whatsappNumber.replace(/[^0-9]/g, '');
 
@@ -140,11 +141,13 @@ export function ContactPage() {
 }
 
 export function FaqPage() {
-  const { bundle, t } = useStore();
+  const { bundle, resolveMediaUrl, t } = useStore();
   const page = bundle.pages.find((p) => p.slug === '/faq') ?? DEFAULT_PAGES.find((p) => p.slug === '/faq')!;
-  useEffect(() => {
-    document.title = page.seoTitle || 'FAQ — ETHEREAL';
-  }, [page.seoTitle]);
+  usePageSeo({
+    title: page.seoTitle || 'FAQ — ETHEREAL',
+    description: page.seoDescription,
+    ogImageUrl: resolveMediaUrl(page.ogImageMediaId, false),
+  });
 
   return (
     <div>
@@ -172,9 +175,11 @@ export function PolicyPage({
 }) {
   const { t } = useStore();
   const title = t(titleKey, defaultTitle);
-  useEffect(() => {
-    document.title = `${title} — ETHEREAL`;
-  }, [title]);
+  usePageSeo({
+    title: `${title} — ETHEREAL`,
+    description: t(bodyKey).slice(0, 160),
+    ogImageUrl: null,
+  });
 
   return (
     <div>
@@ -188,14 +193,16 @@ export function PolicyPage({
 
 export function CustomOrNotFoundPage() {
   const { slug } = useParams<{ slug: string }>();
-  const { bundle, t } = useStore();
+  const { bundle, resolveMediaUrl, t } = useStore();
   const customPage = bundle.pages.find(
     (p) => p.isPublished && (p.slug === `/${slug}` || p.slug === slug)
   );
 
-  useEffect(() => {
-    document.title = customPage ? customPage.seoTitle || customPage.title : '404 — ETHEREAL';
-  }, [customPage]);
+  usePageSeo({
+    title: customPage ? customPage.seoTitle || customPage.title : '404 — ETHEREAL',
+    description: customPage?.seoDescription,
+    ogImageUrl: customPage ? resolveMediaUrl(customPage.ogImageMediaId, false) : null,
+  });
 
   if (customPage) {
     return (
@@ -233,9 +240,7 @@ export function CustomOrNotFoundPage() {
 
 export function MaintenancePage() {
   const { bundle, t } = useStore();
-  useEffect(() => {
-    document.title = 'Maintenance — ETHEREAL';
-  }, []);
+  usePageSeo({ title: 'Maintenance — ETHEREAL', description: null, ogImageUrl: null });
 
   return (
     <div className="min-h-screen bg-[#050505] text-[#F5F5F5] flex items-center justify-center p-6">

@@ -1,5 +1,20 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Bell, Check, Copy, KeyRound, Plus, RefreshCw, Send, Shield, Trash2, Users } from 'lucide-react';
+import {
+  Bell,
+  Check,
+  Copy,
+  Download,
+  KeyRound,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Send,
+  Shield,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
 import {
   DEFAULT_FEATURE_FLAGS,
   DEFAULT_NTFY_SETTINGS,
@@ -16,6 +31,7 @@ import {
   type SiteBundle,
 } from '@ethereal/shared';
 import { adminFetch, type AdminUser } from '../api';
+import { ConfirmModal } from '../components/ConfirmModal';
 
 type SettingsMode = 'discounts' | 'marketing' | 'activity' | 'features' | 'security' | 'settings';
 
@@ -31,6 +47,44 @@ interface CouponRow {
   is_active: number;
 }
 
+interface SubscriberRow {
+  id: string;
+  email: string;
+  status: string;
+  subscribed_at: string;
+}
+
+interface AuditLogRow {
+  id: string;
+  actor_email: string;
+  action: string;
+  target_type: string;
+  target_id: string | null;
+  created_at: string;
+}
+
+interface StaffRow {
+  id: string;
+  email: string;
+  display_name: string;
+  role: string;
+  totp_enabled: number;
+  is_active: number;
+}
+
+interface PendingConfirm {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  tone: 'danger' | 'warning' | 'neutral';
+  onConfirm: () => Promise<void>;
+}
+
+function toDateInputValue(iso: string | null): string {
+  if (!iso) return '';
+  return iso.slice(0, 10);
+}
+
 export function MarketingPromosSettings({
   mode,
   user,
@@ -44,24 +98,48 @@ export function MarketingPromosSettings({
 }) {
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [confirmState, setConfirmState] = useState<PendingConfirm | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
-  // Discounts / Coupons (Section 7)
+  // Discounts / Coupons (Section 8)
   const [coupons, setCoupons] = useState<CouponRow[]>([]);
   const [cCode, setCCode] = useState('');
   const [cType, setCType] = useState<'percentage' | 'fixed' | 'free_shipping'>('percentage');
   const [cValue, setCValue] = useState('10');
   const [cMinPkr, setCMinPkr] = useState('0');
   const [cMaxUses, setCMaxUses] = useState('');
+  const [cExpiresAt, setCExpiresAt] = useState('');
+  const [editingCouponId, setEditingCouponId] = useState<string | null>(null);
+  const [editCoupon, setEditCoupon] = useState<{
+    code: string;
+    discountType: 'percentage' | 'fixed' | 'free_shipping';
+    discountValue: string;
+    minSpendPkr: string;
+    maxUses: string;
+    expiresAt: string;
+    isActive: boolean;
+  }>({
+    code: '',
+    discountType: 'percentage',
+    discountValue: '10',
+    minSpendPkr: '0',
+    maxUses: '',
+    expiresAt: '',
+    isActive: true,
+  });
 
-  // Marketing / Subscribers (Section 11)
-  const [subscribers, setSubscribers] = useState<
-    Array<{ id: string; email: string; status: string; subscribed_at: string }>
-  >([]);
+  // Marketing / Subscribers (Section 9)
+  const [subscribers, setSubscribers] = useState<SubscriberRow[]>([]);
+  const [subQuery, setSubQuery] = useState('');
+  const [subStatus, setSubStatus] = useState<'all' | 'subscribed' | 'unsubscribed'>('all');
 
   // Activity & Version History (Section 14)
-  const [logs, setLogs] = useState<
-    Array<{ id: string; actor_email: string; action: string; target_type: string; target_id: string | null; created_at: string }>
-  >([]);
+  const [logs, setLogs] = useState<AuditLogRow[]>([]);
+  const [logTotal, setLogTotal] = useState(0);
+  const [logPage, setLogPage] = useState(1);
+  const [logQuery, setLogQuery] = useState('');
+  const [logAction, setLogAction] = useState('');
+  const [logActions, setLogActions] = useState<string[]>([]);
   const [versions, setVersions] = useState<
     Array<{ id: string; version_number: number; status: string; note: string; created_at: string; published_at: string | null }>
   >([]);
@@ -69,6 +147,11 @@ export function MarketingPromosSettings({
   // Feature Flags (Section 15) & Settings (Section 17)
   const [flags, setFlags] = useState<FeatureFlags>(DEFAULT_FEATURE_FLAGS);
   const [zones, setZones] = useState<ShippingZone[]>([]);
+  const [newZoneName, setNewZoneName] = useState('');
+  const [newZoneCity, setNewZoneCity] = useState('');
+  const [newZoneFeePkr, setNewZoneFeePkr] = useState('250');
+  const [newZoneMinDays, setNewZoneMinDays] = useState('2');
+  const [newZoneMaxDays, setNewZoneMaxDays] = useState('4');
   const [payments, setPayments] = useState<PaymentMethodConfig[]>([]);
   const [bundle, setBundle] = useState<SiteBundle | null>(null);
   const [ntfy, setNtfy] = useState<NtfySettings>(() => ({
@@ -91,13 +174,27 @@ export function MarketingPromosSettings({
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
   const [newPassword, setNewPassword] = useState('');
   const [staffEnabled, setStaffEnabled] = useState(false);
-  const [staffUsers, setStaffUsers] = useState<
-    Array<{ id: string; email: string; display_name: string; role: string; totp_enabled: number; is_active: number }>
-  >([]);
+  const [staffUsers, setStaffUsers] = useState<StaffRow[]>([]);
   const [staffEmail, setStaffEmail] = useState('');
   const [staffName, setStaffName] = useState('');
   const [staffRole, setStaffRole] = useState<AdminRole>('Order Manager');
   const [staffPass, setStaffPass] = useState('');
+  const [editingStaffId, setEditingStaffId] = useState<string | null>(null);
+  const [editStaff, setEditStaff] = useState<{
+    displayName: string;
+    role: AdminRole;
+    isActive: boolean;
+    password: string;
+  }>({ displayName: '', role: 'Order Manager', isActive: true, password: '' });
+
+  const runConfirm = async (fn: () => Promise<void>) => {
+    setConfirmBusy(true);
+    try {
+      await fn();
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
 
   const loadData = useCallback(async () => {
     setErr(null);
@@ -106,15 +203,30 @@ export function MarketingPromosSettings({
         const res = await adminFetch<{ coupons: CouponRow[] }>('/admin/coupons');
         setCoupons(res.coupons);
       } else if (mode === 'marketing') {
-        const res = await adminFetch<{ subscribers: typeof subscribers }>('/admin/marketing/subscribers');
+        const qs = new URLSearchParams();
+        if (subQuery.trim()) qs.set('q', subQuery.trim());
+        if (subStatus !== 'all') qs.set('status', subStatus);
+        const query = qs.toString();
+        const res = await adminFetch<{ subscribers: SubscriberRow[] }>(
+          `/admin/marketing/subscribers${query ? `?${query}` : ''}`
+        );
         setSubscribers(res.subscribers);
       } else if (mode === 'activity') {
+        const qs = new URLSearchParams({ page: String(logPage), pageSize: '50' });
+        if (logQuery.trim()) qs.set('q', logQuery.trim());
+        if (logAction) qs.set('action', logAction);
         const [lRes, bRes] = await Promise.all([
-          adminFetch<{ logs: typeof logs }>('/admin/security/audit-logs'),
+          adminFetch<{
+            logs: AuditLogRow[];
+            total?: number;
+            actions?: string[];
+          }>(`/admin/security/audit-logs?${qs.toString()}`),
           adminFetch<{ history: typeof versions }>('/admin/site/bundle'),
         ]);
-        setLogs(lRes.logs);
-        setVersions(bRes.history);
+        setLogs(lRes.logs || []);
+        setLogTotal(Number(lRes.total ?? lRes.logs?.length ?? 0));
+        setLogActions(lRes.actions || []);
+        setVersions(bRes.history || []);
       } else if (mode === 'features' || mode === 'settings') {
         const [sRes, bRes] = await Promise.all([
           adminFetch<{
@@ -165,20 +277,33 @@ export function MarketingPromosSettings({
         if (sRes.ntfyMeta) {
           setNtfyMeta(sRes.ntfyMeta);
         }
-        setBundle(bRes.draft || bRes.published);
+        setBundle(bRes.published || bRes.draft);
       } else if (mode === 'security') {
-        const res = await adminFetch<{ enabled: boolean; users: typeof staffUsers }>('/admin/security/staff');
+        const res = await adminFetch<{ enabled: boolean; users: StaffRow[] }>('/admin/security/staff');
         setStaffEnabled(res.enabled);
         setStaffUsers(res.users);
       }
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Unable to load settings.');
     }
-  }, [mode]);
+  }, [mode, subQuery, subStatus, logPage, logQuery, logAction]);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const confirmModalEl = (
+    <ConfirmModal
+      open={Boolean(confirmState)}
+      title={confirmState?.title || ''}
+      description={confirmState?.description || ''}
+      confirmLabel={confirmState?.confirmLabel}
+      tone={confirmState?.tone}
+      busy={confirmBusy}
+      onConfirm={() => confirmState?.onConfirm()}
+      onCancel={() => setConfirmState(null)}
+    />
+  );
 
   if (mode === 'discounts') {
     const createCoupon = async (e: FormEvent) => {
@@ -195,9 +320,12 @@ export function MarketingPromosSettings({
             discountValue: valueNum,
             minSpendPaisa: pkrToPaisa(Number(cMinPkr || 0)),
             maxUses: cMaxUses ? Number(cMaxUses) : null,
+            expiresAt: cExpiresAt ? `${cExpiresAt}T23:59:59.000Z` : null,
           }),
         });
         setCCode('');
+        setCExpiresAt('');
+        setCMaxUses('');
         setMsg('Promo code created.');
         await loadData();
       } catch (e2) {
@@ -205,18 +333,83 @@ export function MarketingPromosSettings({
       }
     };
 
+    const saveCouponEdit = async (id: string) => {
+      setErr(null);
+      setMsg(null);
+      try {
+        const val =
+          editCoupon.discountType === 'fixed'
+            ? pkrToPaisa(Number(editCoupon.discountValue || 0))
+            : editCoupon.discountType === 'free_shipping'
+              ? 0
+              : Number(editCoupon.discountValue || 0);
+        await adminFetch(`/admin/coupons/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            code: editCoupon.code.trim().toUpperCase(),
+            discountType: editCoupon.discountType,
+            discountValue: val,
+            minSpendPaisa: pkrToPaisa(Number(editCoupon.minSpendPkr || 0)),
+            maxUses: editCoupon.maxUses.trim() ? Number(editCoupon.maxUses) : null,
+            expiresAt: editCoupon.expiresAt ? `${editCoupon.expiresAt}T23:59:59.000Z` : null,
+            isActive: editCoupon.isActive,
+          }),
+        });
+        setEditingCouponId(null);
+        setMsg('Promo code updated.');
+        await loadData();
+      } catch (e2) {
+        setErr(e2 instanceof Error ? e2.message : 'Failed to update coupon.');
+      }
+    };
+
+    const toggleCoupon = async (c: CouponRow) => {
+      setErr(null);
+      try {
+        await adminFetch(`/admin/coupons/${c.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ isActive: Number(c.is_active) !== 1 }),
+        });
+        await loadData();
+      } catch (e2) {
+        setErr(e2 instanceof Error ? e2.message : 'Failed to toggle coupon.');
+      }
+    };
+
+    const confirmDeleteCoupon = (c: CouponRow) => {
+      setConfirmState({
+        title: `Delete Coupon "${c.code}"?`,
+        description: 'Customers will no longer be able to apply this discount code at checkout.',
+        confirmLabel: 'Delete Coupon',
+        tone: 'danger',
+        onConfirm: () =>
+          runConfirm(async () => {
+            setErr(null);
+            try {
+              await adminFetch(`/admin/coupons/${c.id}`, { method: 'DELETE' });
+              setMsg(`Deleted coupon "${c.code}".`);
+              setConfirmState(null);
+              await loadData();
+            } catch (e2) {
+              setErr(e2 instanceof Error ? e2.message : 'Failed to delete coupon.');
+              setConfirmState(null);
+            }
+          }),
+      });
+    };
+
     return (
       <div className="space-y-6">
         <div>
           <h1 style={{ fontFamily: '"Cinzel", Georgia, serif' }} className="text-2xl text-white">
-            Discounts & Promotions
+            8. Discounts &amp; Coupons
           </h1>
-          <p className="text-xs text-[#A1A1AA]">Create percentage, fixed PKR, or free shipping coupon codes.</p>
+          <p className="text-xs text-[#A1A1AA]">Create, edit, expire, or delete percentage, fixed PKR, or free shipping codes.</p>
         </div>
         {msg && <div className="border border-[#22C55E]/50 bg-[#22C55E]/10 p-3 text-xs text-[#86EFAC]">{msg}</div>}
         {err && <div className="border border-[#EF4444]/50 bg-[#EF4444]/10 p-3 text-xs text-[#FCA5A5]">{err}</div>}
 
-        <form onSubmit={createCoupon} className="border border-[#27272A] bg-[#0B0B0D] p-5 grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">
+        <form onSubmit={createCoupon} className="border border-[#27272A] bg-[#0B0B0D] p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3 items-end">
           <div>
             <label className="block text-[11px] text-[#A1A1AA] mb-1">Code</label>
             <input
@@ -236,7 +429,7 @@ export function MarketingPromosSettings({
               className="w-full h-9 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
             >
               <option value="percentage">Percentage (%)</option>
-              <option value="fixed">Fixed Discount (PKR)</option>
+              <option value="fixed">Fixed (PKR)</option>
               <option value="free_shipping">Free Shipping</option>
             </select>
           </div>
@@ -271,139 +464,379 @@ export function MarketingPromosSettings({
               className="w-full h-9 px-2.5 bg-[#050505] border border-[#27272A] text-xs text-white"
             />
           </div>
+          <div>
+            <label className="block text-[11px] text-[#A1A1AA] mb-1">Expires (opt)</label>
+            <input
+              type="date"
+              value={cExpiresAt}
+              onChange={(e) => setCExpiresAt(e.target.value)}
+              className="w-full h-9 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
+            />
+          </div>
           <button
             type="submit"
-            className="h-9 bg-[#EAEAEA] text-[#09090B] text-xs font-semibold uppercase tracking-wider inline-flex items-center justify-center gap-1 cursor-pointer"
+            className="h-9 bg-[#EAEAEA] text-[#09090B] text-xs font-semibold uppercase tracking-wider inline-flex items-center justify-center gap-1 cursor-pointer hover:bg-white"
           >
             <Plus className="w-3.5 h-3.5" /> Create
           </button>
         </form>
 
         <div className="border border-[#27272A] bg-[#0B0B0D] overflow-x-auto">
-          <table className="w-full text-xs">
+          <table className="w-full text-xs min-w-[700px]">
             <thead className="border-b border-[#27272A] text-[#A1A1AA] text-left">
               <tr>
                 <th className="p-3">Code</th>
                 <th className="p-3">Discount</th>
                 <th className="p-3">Min Spend</th>
-                <th className="p-3">Uses</th>
+                <th className="p-3">Uses / Max</th>
+                <th className="p-3">Expires</th>
                 <th className="p-3">Status</th>
                 <th className="p-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1C1C21]">
-              {coupons.map((c) => (
-                <tr key={c.id}>
-                  <td className="p-3 font-mono text-white font-semibold">{c.code}</td>
-                  <td className="p-3 text-[#D4D4D8]">
-                    {c.discount_type === 'percentage'
-                      ? `${c.discount_value}% off`
-                      : c.discount_type === 'fixed'
-                      ? `${formatPKR(c.discount_value)} off`
-                      : 'Free Shipping'}
-                  </td>
-                  <td className="p-3 text-[#A1A1AA]">{formatPKR(c.min_spend_paisa)}</td>
-                  <td className="p-3 tabular-nums text-[#A1A1AA]">
-                    {c.used_count} / {c.max_uses ?? '∞'}
-                  </td>
-                  <td className="p-3">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await adminFetch(`/admin/coupons/${c.id}`, {
-                          method: 'PATCH',
-                          body: JSON.stringify({ isActive: Number(c.is_active) !== 1 }),
-                        });
-                        await loadData();
-                      }}
-                      className={`px-2 py-0.5 text-[11px] border cursor-pointer ${
-                        Number(c.is_active) === 1
-                          ? 'border-[#22C55E]/50 text-[#86EFAC]'
-                          : 'border-[#3F3F46] text-[#A1A1AA]'
-                      }`}
-                    >
-                      {Number(c.is_active) === 1 ? 'Active' : 'Disabled'}
-                    </button>
-                  </td>
-                  <td className="p-3 text-right">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await adminFetch(`/admin/coupons/${c.id}`, { method: 'DELETE' });
-                        await loadData();
-                      }}
-                      className="text-[#FCA5A5] hover:text-[#EF4444] cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5 inline" />
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    );
-  }
+              {coupons.map((c) => {
+                const isEditing = editingCouponId === c.id;
+                if (isEditing) {
+                  return (
+                    <tr key={c.id} className="bg-[#141417]">
+                      <td className="p-2">
+                        <input
+                          type="text"
+                          value={editCoupon.code}
+                          onChange={(e) => setEditCoupon((d) => ({ ...d, code: e.target.value.toUpperCase() }))}
+                          className="w-full h-8 px-2 bg-[#050505] border border-[#3F3F46] text-white font-mono"
+                        />
+                      </td>
+                      <td className="p-2">
+                        <div className="flex gap-1">
+                          <select
+                            value={editCoupon.discountType}
+                            onChange={(e) =>
+                              setEditCoupon((d) => ({
+                                ...d,
+                                discountType: e.target.value as CouponRow['discount_type'],
+                              }))
+                            }
+                            className="h-8 px-1.5 bg-[#050505] border border-[#3F3F46] text-white"
+                          >
+                            <option value="percentage">%</option>
+                            <option value="fixed">PKR</option>
+                            <option value="free_shipping">Ship</option>
+                          </select>
+                          <input
+                            type="number"
+                            disabled={editCoupon.discountType === 'free_shipping'}
+                            value={editCoupon.discountType === 'free_shipping' ? '0' : editCoupon.discountValue}
+                            onChange={(e) => setEditCoupon((d) => ({ ...d, discountValue: e.target.value }))}
+                            className="w-20 h-8 px-2 bg-[#050505] border border-[#3F3F46] text-white"
+                          />
+                        </div>
+                      </td>
+                      <td className="p-2">
+                        <input
+                          type="number"
+                          value={editCoupon.minSpendPkr}
+                          onChange={(e) => setEditCoupon((d) => ({ ...d, minSpendPkr: e.target.value }))}
+                          className="w-24 h-8 px-2 bg-[#050505] border border-[#3F3F46] text-white"
+                        />
+                      </td>
+                      <td className="p-2">
+                        <input
+                          type="number"
+                          placeholder="∞"
+                          value={editCoupon.maxUses}
+                          onChange={(e) => setEditCoupon((d) => ({ ...d, maxUses: e.target.value }))}
+                          className="w-20 h-8 px-2 bg-[#050505] border border-[#3F3F46] text-white"
+                        />
+                      </td>
+                      <td className="p-2">
+                        <input
+                          type="date"
+                          value={editCoupon.expiresAt}
+                          onChange={(e) => setEditCoupon((d) => ({ ...d, expiresAt: e.target.value }))}
+                          className="h-8 px-2 bg-[#050505] border border-[#3F3F46] text-white"
+                        />
+                      </td>
+                      <td className="p-2">
+                        <label className="inline-flex items-center gap-1 text-white cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={editCoupon.isActive}
+                            onChange={(e) => setEditCoupon((d) => ({ ...d, isActive: e.target.checked }))}
+                          />
+                          On
+                        </label>
+                      </td>
+                      <td className="p-2 text-right whitespace-nowrap">
+                        <div className="inline-flex gap-1">
+                          <button
+                            type="button"
+                            onClick={() => void saveCouponEdit(c.id)}
+                            className="px-2 py-1 bg-[#EAEAEA] text-[#09090B] font-semibold cursor-pointer"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingCouponId(null)}
+                            className="px-2 py-1 border border-[#3F3F46] text-[#A1A1AA] cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                }
 
-  if (mode === 'marketing') {
-    return (
-      <div className="space-y-6">
-        <div>
-          <h1 style={{ fontFamily: '"Cinzel", Georgia, serif' }} className="text-2xl text-white">
-            Marketing & Newsletter Subscribers
-          </h1>
-          <p className="text-xs text-[#A1A1AA]">
-            Manage opt-in email subscribers separately from 30-day guest order data.
-          </p>
-        </div>
-        <div className="border border-[#27272A] bg-[#0B0B0D] overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead className="border-b border-[#27272A] text-[#A1A1AA] text-left">
-              <tr>
-                <th className="p-3">Email</th>
-                <th className="p-3">Status</th>
-                <th className="p-3">Subscribed At</th>
-                <th className="p-3 text-right">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#1C1C21]">
-              {subscribers.map((s) => (
-                <tr key={s.id}>
-                  <td className="p-3 text-white">{s.email}</td>
-                  <td className="p-3">{s.status}</td>
-                  <td className="p-3 text-[#A1A1AA]">{formatKarachiDateTime(s.subscribed_at)}</td>
-                  <td className="p-3 text-right">
-                    {s.status === 'subscribed' && (
+                return (
+                  <tr key={c.id}>
+                    <td className="p-3 font-mono text-white font-semibold">{c.code}</td>
+                    <td className="p-3 text-[#D4D4D8]">
+                      {c.discount_type === 'percentage'
+                        ? `${c.discount_value}% off`
+                        : c.discount_type === 'fixed'
+                          ? `${formatPKR(c.discount_value)} off`
+                          : 'Free Shipping'}
+                    </td>
+                    <td className="p-3 text-[#A1A1AA]">{formatPKR(c.min_spend_paisa)}</td>
+                    <td className="p-3 tabular-nums text-[#A1A1AA]">
+                      {c.used_count} / {c.max_uses ?? '∞'}
+                    </td>
+                    <td className="p-3 text-[#A1A1AA]">{c.expires_at ? toDateInputValue(c.expires_at) : 'Never'}</td>
+                    <td className="p-3">
                       <button
                         type="button"
-                        onClick={async () => {
-                          await adminFetch(`/admin/marketing/subscribers/${s.id}/unsubscribe`, { method: 'POST' });
-                          await loadData();
-                        }}
-                        className="px-2.5 py-1 border border-[#3F3F46] text-[11px] text-[#D4D4D8] cursor-pointer"
+                        onClick={() => void toggleCoupon(c)}
+                        className={`px-2 py-0.5 text-[11px] border cursor-pointer ${
+                          Number(c.is_active) === 1
+                            ? 'border-[#22C55E]/50 text-[#86EFAC]'
+                            : 'border-[#3F3F46] text-[#A1A1AA]'
+                        }`}
                       >
-                        Unsubscribe
+                        {Number(c.is_active) === 1 ? 'Active' : 'Disabled'}
                       </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-              {subscribers.length === 0 && (
+                    </td>
+                    <td className="p-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingCouponId(c.id);
+                            setEditCoupon({
+                              code: c.code,
+                              discountType: c.discount_type,
+                              discountValue:
+                                c.discount_type === 'fixed'
+                                  ? String(paisaToPkr(c.discount_value))
+                                  : String(c.discount_value),
+                              minSpendPkr: String(paisaToPkr(c.min_spend_paisa)),
+                              maxUses: c.max_uses !== null && c.max_uses !== undefined ? String(c.max_uses) : '',
+                              expiresAt: toDateInputValue(c.expires_at),
+                              isActive: Number(c.is_active) === 1,
+                            });
+                          }}
+                          className="px-2 py-1 border border-[#3F3F46] text-white hover:border-white cursor-pointer"
+                          title="Edit coupon"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => confirmDeleteCoupon(c)}
+                          className="px-2 py-1 border border-[#3F3F46] text-[#FCA5A5] hover:border-[#EF4444] cursor-pointer"
+                          title="Delete coupon"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+              {coupons.length === 0 && (
                 <tr>
-                  <td colSpan={4} className="p-6 text-center text-[#71717A]">
-                    No newsletter subscribers yet.
+                  <td colSpan={7} className="p-6 text-center text-[#71717A]">
+                    No coupon codes created yet.
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
         </div>
+        {confirmModalEl}
+      </div>
+    );
+  }
+
+  if (mode === 'marketing') {
+    const exportSubscribersCsv = () => {
+      const header = 'email,status,subscribed_at';
+      const lines = subscribers.map((s) =>
+        [
+          `"${s.email.replace(/"/g, '""')}"`,
+          `"${s.status}"`,
+          `"${s.subscribed_at}"`,
+        ].join(',')
+      );
+      const blob = new Blob([`\uFEFF${[header, ...lines].join('\n')}`], { type: 'text/csv;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'ethereal-subscribers.csv';
+      a.click();
+      URL.revokeObjectURL(a.href);
+    };
+
+    const toggleSubscriber = async (s: SubscriberRow) => {
+      setErr(null);
+      setMsg(null);
+      try {
+        const endpoint =
+          s.status === 'subscribed'
+            ? `/admin/marketing/subscribers/${s.id}/unsubscribe`
+            : `/admin/marketing/subscribers/${s.id}/resubscribe`;
+        await adminFetch(endpoint, { method: 'POST' });
+        setMsg(s.status === 'subscribed' ? `Unsubscribed ${s.email}.` : `Re-subscribed ${s.email}.`);
+        await loadData();
+      } catch (e2) {
+        setErr(e2 instanceof Error ? e2.message : 'Unable to update subscriber.');
+      }
+    };
+
+    const confirmDeleteSubscriber = (s: SubscriberRow) => {
+      setConfirmState({
+        title: 'Delete Subscriber?',
+        description: `Permanently delete "${s.email}" from the newsletter list?`,
+        confirmLabel: 'Delete Subscriber',
+        tone: 'danger',
+        onConfirm: () =>
+          runConfirm(async () => {
+            setErr(null);
+            try {
+              await adminFetch(`/admin/marketing/subscribers/${s.id}`, { method: 'DELETE' });
+              setMsg(`Removed ${s.email}.`);
+              setConfirmState(null);
+              await loadData();
+            } catch (e2) {
+              setErr(e2 instanceof Error ? e2.message : 'Unable to delete subscriber.');
+              setConfirmState(null);
+            }
+          }),
+      });
+    };
+
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 style={{ fontFamily: '"Cinzel", Georgia, serif' }} className="text-2xl text-white">
+              9. Marketing &amp; Subscribers
+            </h1>
+            <p className="text-xs text-[#A1A1AA]">
+              Manage opt-in email subscribers separately from 30-day guest order data.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={exportSubscribersCsv}
+            disabled={subscribers.length === 0}
+            className="h-9 px-3 border border-[#3F3F46] text-xs text-white inline-flex items-center gap-1.5 cursor-pointer hover:border-white disabled:opacity-40"
+          >
+            <Download className="w-3.5 h-3.5" /> Export CSV
+          </button>
+        </div>
+
+        {msg && <div className="border border-[#22C55E]/50 bg-[#22C55E]/10 p-3 text-xs text-[#86EFAC]">{msg}</div>}
+        {err && <div className="border border-[#EF4444]/50 bg-[#EF4444]/10 p-3 text-xs text-[#FCA5A5]">{err}</div>}
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative flex-1 min-w-[200px] max-w-sm">
+            <Search className="w-3.5 h-3.5 text-[#71717A] absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={subQuery}
+              onChange={(e) => setSubQuery(e.target.value)}
+              placeholder="Search email..."
+              className="w-full h-9 pl-8 pr-3 bg-[#0B0B0D] border border-[#27272A] text-xs text-white"
+            />
+          </div>
+          <select
+            value={subStatus}
+            onChange={(e) => setSubStatus(e.target.value as typeof subStatus)}
+            className="h-9 px-2.5 bg-[#0B0B0D] border border-[#27272A] text-xs text-white"
+          >
+            <option value="all">All Statuses</option>
+            <option value="subscribed">Subscribed</option>
+            <option value="unsubscribed">Unsubscribed</option>
+          </select>
+        </div>
+
+        <div className="border border-[#27272A] bg-[#0B0B0D] overflow-x-auto">
+          <table className="w-full text-xs min-w-[540px]">
+            <thead className="border-b border-[#27272A] text-[#A1A1AA] text-left">
+              <tr>
+                <th className="p-3">Email</th>
+                <th className="p-3">Status</th>
+                <th className="p-3">Subscribed At</th>
+                <th className="p-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#1C1C21]">
+              {subscribers.map((s) => (
+                <tr key={s.id}>
+                  <td className="p-3 text-white">{s.email}</td>
+                  <td className="p-3">
+                    <span
+                      className={`px-2 py-0.5 border text-[10px] uppercase ${
+                        s.status === 'subscribed'
+                          ? 'border-[#22C55E]/50 text-[#86EFAC]'
+                          : 'border-[#52525B] text-[#A1A1AA]'
+                      }`}
+                    >
+                      {s.status}
+                    </span>
+                  </td>
+                  <td className="p-3 text-[#A1A1AA]">{formatKarachiDateTime(s.subscribed_at)}</td>
+                  <td className="p-3 text-right whitespace-nowrap">
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void toggleSubscriber(s)}
+                        className="px-2.5 py-1 border border-[#3F3F46] text-[11px] text-[#D4D4D8] hover:text-white cursor-pointer"
+                      >
+                        {s.status === 'subscribed' ? 'Unsubscribe' : 'Re-subscribe'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => confirmDeleteSubscriber(s)}
+                        className="px-2 py-1 border border-[#3F3F46] text-[#FCA5A5] hover:border-[#EF4444] cursor-pointer"
+                        title="Delete subscriber"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+              {subscribers.length === 0 && (
+                <tr>
+                  <td colSpan={4} className="p-6 text-center text-[#71717A]">
+                    No newsletter subscribers match the current filter.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+        {confirmModalEl}
       </div>
     );
   }
 
   if (mode === 'activity') {
+    const totalPages = Math.max(1, Math.ceil(logTotal / 50));
+
     const rollback = async (versionId: string) => {
       try {
         const res = await adminFetch<{ versionNumber: number }>('/admin/site/rollback', {
@@ -411,9 +844,11 @@ export function MarketingPromosSettings({
           body: JSON.stringify({ versionId }),
         });
         setMsg(`Storefront rolled back to v${res.versionNumber}.`);
+        setConfirmState(null);
         await loadData();
       } catch (e: unknown) {
         const apiErr = e as { code?: string; message?: string };
+        setConfirmState(null);
         if (apiErr.code === 'REAUTH_REQUIRED') {
           onRequireReauth(() => rollback(versionId));
           return;
@@ -422,11 +857,21 @@ export function MarketingPromosSettings({
       }
     };
 
+    const confirmRollback = (v: { id: string; version_number: number }) => {
+      setConfirmState({
+        title: `Rollback Storefront to v${v.version_number}?`,
+        description: `This publishes snapshot v${v.version_number} immediately to live customers. Owner re-authentication may be required.`,
+        confirmLabel: `Rollback to v${v.version_number}`,
+        tone: 'warning',
+        onConfirm: () => runConfirm(() => rollback(v.id)),
+      });
+    };
+
     return (
       <div className="space-y-6">
         <div>
           <h1 style={{ fontFamily: '"Cinzel", Georgia, serif' }} className="text-2xl text-white">
-            Activity Logs & Version History
+            14. Activity &amp; Versions
           </h1>
           <p className="text-xs text-[#A1A1AA]">PII-safe audit log of admin edits, publishes, rollbacks, and holds.</p>
         </div>
@@ -436,21 +881,21 @@ export function MarketingPromosSettings({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="border border-[#27272A] bg-[#0B0B0D] p-4 space-y-3">
             <h2 className="text-sm font-semibold text-white">Published Storefront Versions</h2>
-            <div className="space-y-2 max-h-[500px] overflow-y-auto">
+            <div className="space-y-2 max-h-[540px] overflow-y-auto">
               {versions.map((v) => (
-                <div key={v.id} className="border border-[#27272A] bg-[#111114] p-3 flex items-center justify-between">
-                  <div className="text-xs">
+                <div key={v.id} className="border border-[#27272A] bg-[#111114] p-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs min-w-0">
                     <p className="text-white font-semibold">
                       v{v.version_number} · {v.status}
                     </p>
-                    <p className="text-[11px] text-[#A1A1AA]">{v.note}</p>
+                    <p className="text-[11px] text-[#A1A1AA] break-words">{v.note}</p>
                     <p className="text-[10px] text-[#71717A]">{formatKarachiDateTime(v.published_at || v.created_at)}</p>
                   </div>
                   {v.status !== 'draft' && (
                     <button
                       type="button"
-                      onClick={() => void rollback(v.id)}
-                      className="px-2.5 py-1 border border-[#3F3F46] text-[11px] text-white cursor-pointer"
+                      onClick={() => confirmRollback(v)}
+                      className="px-2.5 py-1 border border-[#3F3F46] text-[11px] text-white hover:border-white cursor-pointer shrink-0"
                     >
                       Rollback
                     </button>
@@ -461,23 +906,84 @@ export function MarketingPromosSettings({
           </div>
 
           <div className="border border-[#27272A] bg-[#0B0B0D] p-4 space-y-3">
-            <h2 className="text-sm font-semibold text-white">Audit Trail</h2>
-            <div className="space-y-2 max-h-[500px] overflow-y-auto">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-white">Audit Trail ({logTotal})</h2>
+              <span className="text-[11px] text-[#71717A]">
+                Page {logPage} / {totalPages}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[#71717A] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={logQuery}
+                  onChange={(e) => {
+                    setLogPage(1);
+                    setLogQuery(e.target.value);
+                  }}
+                  placeholder="Search email, action, target..."
+                  className="w-full h-8 pl-8 pr-2 bg-[#050505] border border-[#27272A] text-xs text-white"
+                />
+              </div>
+              <select
+                value={logAction}
+                onChange={(e) => {
+                  setLogPage(1);
+                  setLogAction(e.target.value);
+                }}
+                className="h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
+              >
+                <option value="">All Actions</option>
+                {logActions.map((act) => (
+                  <option key={act} value={act}>
+                    {act}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-2 max-h-[460px] overflow-y-auto">
               {logs.map((l) => (
-                <div key={l.id} className="border-b border-[#1C1C21] pb-2 text-xs flex justify-between gap-2">
-                  <div>
-                    <span className="text-white font-medium">{l.action}</span>{' '}
-                    <span className="text-[#71717A]">
+                <div key={l.id} className="border-b border-[#1C1C21] pb-2 text-xs flex flex-wrap justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="text-white font-medium break-all">{l.action}</span>{' '}
+                    <span className="text-[#71717A] break-all">
                       ({l.target_type} {l.target_id || ''})
                     </span>
-                    <p className="text-[11px] text-[#A1A1AA]">{l.actor_email}</p>
+                    <p className="text-[11px] text-[#A1A1AA] break-all">{l.actor_email}</p>
                   </div>
                   <span className="text-[10px] text-[#71717A] shrink-0">{formatKarachiDateTime(l.created_at)}</span>
                 </div>
               ))}
+              {logs.length === 0 && <p className="text-xs text-[#71717A] py-4 text-center">No audit entries match.</p>}
+            </div>
+
+            <div className="flex items-center justify-between pt-2 border-t border-[#27272A] text-xs">
+              <button
+                type="button"
+                disabled={logPage <= 1}
+                onClick={() => setLogPage((p) => Math.max(1, p - 1))}
+                className="px-3 py-1 border border-[#3F3F46] text-white disabled:opacity-40 cursor-pointer"
+              >
+                Prev
+              </button>
+              <span className="text-[#A1A1AA]">
+                Page {logPage} of {totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={logPage >= totalPages}
+                onClick={() => setLogPage((p) => Math.min(totalPages, p + 1))}
+                className="px-3 py-1 border border-[#3F3F46] text-white disabled:opacity-40 cursor-pointer"
+              >
+                Next
+              </button>
             </div>
           </div>
         </div>
+        {confirmModalEl}
       </div>
     );
   }
@@ -515,7 +1021,7 @@ export function MarketingPromosSettings({
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 style={{ fontFamily: '"Cinzel", Georgia, serif' }} className="text-2xl text-white">
-              Feature Management
+              15. Feature Flags
             </h1>
             <p className="text-xs text-[#A1A1AA]">
               Turn store modules ON or OFF anytime without losing underlying data.
@@ -524,7 +1030,7 @@ export function MarketingPromosSettings({
           <button
             type="button"
             onClick={() => void saveFlags()}
-            className="px-4 py-2 bg-[#EAEAEA] text-[#09090B] text-xs font-semibold uppercase cursor-pointer"
+            className="px-4 py-2 bg-[#EAEAEA] text-[#09090B] text-xs font-semibold uppercase cursor-pointer hover:bg-white"
           >
             Save Feature Flags
           </button>
@@ -547,7 +1053,7 @@ export function MarketingPromosSettings({
                 type="checkbox"
                 checked={flags[item.key]}
                 onChange={(e) => setFlags((prev) => ({ ...prev, [item.key]: e.target.checked }))}
-                className="mt-1"
+                className="mt-1 shrink-0"
               />
             </label>
           ))}
@@ -559,10 +1065,14 @@ export function MarketingPromosSettings({
   if (mode === 'security') {
     const start2faSetup = async () => {
       setErr(null);
-      const res = await adminFetch<{ secret: string; otpauthUri: string }>('/admin/auth/2fa/setup', {
-        method: 'POST',
-      });
-      setTotpSetup(res);
+      try {
+        const res = await adminFetch<{ secret: string; otpauthUri: string }>('/admin/auth/2fa/setup', {
+          method: 'POST',
+        });
+        setTotpSetup(res);
+      } catch (e2) {
+        setErr(e2 instanceof Error ? e2.message : 'Unable to start 2FA setup.');
+      }
     };
 
     const confirm2faEnable = async (e: FormEvent) => {
@@ -601,76 +1111,123 @@ export function MarketingPromosSettings({
 
     const changePassword = async (e: FormEvent) => {
       e.preventDefault();
-      try {
-        await adminFetch('/admin/auth/password', {
-          method: 'POST',
-          body: JSON.stringify({ newPassword }),
-        });
-        setNewPassword('');
-        setMsg('Owner password updated.');
-      } catch (e2: unknown) {
-        const apiErr = e2 as { code?: string; message?: string };
-        if (apiErr.code === 'REAUTH_REQUIRED') {
-          onRequireReauth(async () => {
-            await adminFetch('/admin/auth/password', {
-              method: 'POST',
-              body: JSON.stringify({ newPassword }),
-            });
-            setNewPassword('');
-            setMsg('Owner password updated.');
+      const submit = async () => {
+        try {
+          await adminFetch('/admin/auth/password', {
+            method: 'POST',
+            body: JSON.stringify({ newPassword }),
           });
-          return;
+          setNewPassword('');
+          setMsg('Owner password updated.');
+        } catch (e2: unknown) {
+          const apiErr = e2 as { code?: string; message?: string };
+          if (apiErr.code === 'REAUTH_REQUIRED') {
+            onRequireReauth(submit);
+            return;
+          }
+          setErr(apiErr.message || 'Password update failed.');
         }
-        setErr(apiErr.message || 'Password update failed.');
-      }
+      };
+      await submit();
     };
 
     const inviteStaff = async (e: FormEvent) => {
       e.preventDefault();
-      try {
-        await adminFetch('/admin/security/staff', {
-          method: 'POST',
-          body: JSON.stringify({
-            email: staffEmail,
-            displayName: staffName,
-            role: staffRole,
-            password: staffPass,
-          }),
-        });
-        setStaffEmail('');
-        setStaffName('');
-        setStaffPass('');
-        setMsg('Staff account created.');
-        await loadData();
-      } catch (e2: unknown) {
-        const apiErr = e2 as { code?: string; message?: string };
-        if (apiErr.code === 'REAUTH_REQUIRED') {
-          onRequireReauth(async () => {
-            await adminFetch('/admin/security/staff', {
-              method: 'POST',
-              body: JSON.stringify({
-                email: staffEmail,
-                displayName: staffName,
-                role: staffRole,
-                password: staffPass,
-              }),
-            });
-            await loadData();
+      const submit = async () => {
+        try {
+          await adminFetch('/admin/security/staff', {
+            method: 'POST',
+            body: JSON.stringify({
+              email: staffEmail,
+              displayName: staffName,
+              role: staffRole,
+              password: staffPass,
+            }),
           });
-          return;
+          setStaffEmail('');
+          setStaffName('');
+          setStaffPass('');
+          setMsg('Staff account created.');
+          await loadData();
+        } catch (e2: unknown) {
+          const apiErr = e2 as { code?: string; message?: string };
+          if (apiErr.code === 'REAUTH_REQUIRED') {
+            onRequireReauth(submit);
+            return;
+          }
+          setErr(apiErr.message || 'Unable to create staff account.');
         }
-        setErr(apiErr.message || 'Unable to create staff account.');
-      }
+      };
+      await submit();
+    };
+
+    const saveStaffEdit = async (id: string) => {
+      const submit = async () => {
+        setErr(null);
+        setMsg(null);
+        try {
+          const body: Record<string, unknown> = {
+            displayName: editStaff.displayName.trim(),
+            role: editStaff.role,
+            isActive: editStaff.isActive,
+          };
+          if (editStaff.password.trim()) {
+            body.password = editStaff.password.trim();
+          }
+          await adminFetch(`/admin/security/staff/${id}`, {
+            method: 'PATCH',
+            body: JSON.stringify(body),
+          });
+          setEditingStaffId(null);
+          setMsg('Staff account updated.');
+          await loadData();
+        } catch (e2: unknown) {
+          const apiErr = e2 as { code?: string; message?: string };
+          if (apiErr.code === 'REAUTH_REQUIRED') {
+            onRequireReauth(submit);
+            return;
+          }
+          setErr(apiErr.message || 'Unable to update staff account.');
+        }
+      };
+      await submit();
+    };
+
+    const confirmDeleteStaff = (u: StaffRow) => {
+      const doDelete = async () => {
+        setErr(null);
+        try {
+          await adminFetch(`/admin/security/staff/${u.id}`, { method: 'DELETE' });
+          setMsg(`Deleted staff account ${u.email}.`);
+          setConfirmState(null);
+          await loadData();
+        } catch (e2: unknown) {
+          const apiErr = e2 as { code?: string; message?: string };
+          setConfirmState(null);
+          if (apiErr.code === 'REAUTH_REQUIRED') {
+            onRequireReauth(doDelete);
+            return;
+          }
+          setErr(apiErr.message || 'Unable to delete staff account.');
+        }
+      };
+      setConfirmState({
+        title: `Delete Staff Account "${u.display_name}"?`,
+        description: `All active sessions for ${u.email} will be revoked immediately and the account will be permanently deleted.`,
+        confirmLabel: 'Delete Staff',
+        tone: 'danger',
+        onConfirm: () => runConfirm(doDelete),
+      });
     };
 
     return (
       <div className="space-y-6">
         <div>
           <h1 style={{ fontFamily: '"Cinzel", Georgia, serif' }} className="text-2xl text-white">
-            Security & Access
+            16. Security &amp; Access
           </h1>
           <p className="text-xs text-[#A1A1AA]">
-            TOTP 2FA authenticator setup, recovery codes, password rotation, and optional staff access.
+            TOTP 2FA authenticator setup, recovery codes, password rotation, and staff account management.
           </p>
         </div>
 
@@ -680,7 +1237,7 @@ export function MarketingPromosSettings({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* 2FA Card */}
           <div className="border border-[#27272A] bg-[#0B0B0D] p-5 space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Shield className="w-4 h-4 text-[#EAEAEA]" />
                 <h2 className="text-sm font-semibold text-white">Two-Factor Authentication (TOTP)</h2>
@@ -727,7 +1284,7 @@ export function MarketingPromosSettings({
                     type="submit"
                     className="px-4 py-2 bg-[#EAEAEA] text-[#09090B] text-xs font-semibold uppercase cursor-pointer"
                   >
-                    Verify & Enable 2FA
+                    Verify &amp; Enable 2FA
                   </button>
                 </form>
               )
@@ -783,20 +1340,20 @@ export function MarketingPromosSettings({
           </div>
         </div>
 
-        {/* Staff Accounts (Gated by Feature Flag) */}
+        {/* Staff Accounts */}
         <div className="border border-[#27272A] bg-[#0B0B0D] p-5 space-y-4">
           <div className="flex items-center gap-2">
             <Users className="w-4 h-4 text-[#EAEAEA]" />
-            <h2 className="text-sm font-semibold text-white">Staff Access & Roles</h2>
+            <h2 className="text-sm font-semibold text-white">Staff Access &amp; Roles</h2>
           </div>
 
           {!staffEnabled ? (
             <p className="text-xs text-[#A1A1AA]">
-              Staff Management is currently turned OFF in Feature Management. Only the primary Owner operates the store.
-              Existing accounts are preserved safely.
+              Staff Management is currently turned OFF in 15. Feature Flags. Only the primary Owner operates the store.
+              Existing accounts are preserved safely below.
             </p>
           ) : (
-            <form onSubmit={inviteStaff} className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+            <form onSubmit={inviteStaff} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
               <input
                 type="email"
                 required
@@ -840,42 +1397,213 @@ export function MarketingPromosSettings({
             </form>
           )}
 
-          <div className="space-y-1.5 text-xs">
-            {staffUsers.map((u) => (
-              <div key={u.id} className="flex items-center justify-between border border-[#27272A] px-3 py-2">
-                <div>
-                  <span className="text-white font-medium">{u.display_name}</span>{' '}
-                  <span className="text-[#71717A]">({u.email})</span>
+          <div className="space-y-2 text-xs">
+            {staffUsers.map((u) => {
+              const isSelf = u.id === user.id;
+              const isOwner = u.role === 'Owner';
+              const isEditing = editingStaffId === u.id;
+              return (
+                <div key={u.id} className="border border-[#27272A] bg-[#111114] px-3 py-2.5 space-y-2">
+                  {isEditing ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 items-center">
+                      <input
+                        type="text"
+                        value={editStaff.displayName}
+                        onChange={(e) => setEditStaff((d) => ({ ...d, displayName: e.target.value }))}
+                        placeholder="Display Name"
+                        className="h-8 px-2 bg-[#050505] border border-[#3F3F46] text-white"
+                      />
+                      <select
+                        value={editStaff.role}
+                        disabled={isOwner}
+                        onChange={(e) => setEditStaff((d) => ({ ...d, role: e.target.value as AdminRole }))}
+                        className="h-8 px-2 bg-[#050505] border border-[#3F3F46] text-white disabled:opacity-50"
+                      >
+                        {isOwner && <option value="Owner">Owner</option>}
+                        <option value="Order Manager">Order Manager</option>
+                        <option value="Product Manager">Product Manager</option>
+                        <option value="Admin">Admin</option>
+                      </select>
+                      <input
+                        type="password"
+                        value={editStaff.password}
+                        onChange={(e) => setEditStaff((d) => ({ ...d, password: e.target.value }))}
+                        placeholder="Reset password (opt, 10+)"
+                        className="h-8 px-2 bg-[#050505] border border-[#3F3F46] text-white"
+                      />
+                      <label className="inline-flex items-center gap-1.5 text-white cursor-pointer">
+                        <input
+                          type="checkbox"
+                          disabled={isSelf}
+                          checked={editStaff.isActive}
+                          onChange={(e) => setEditStaff((d) => ({ ...d, isActive: e.target.checked }))}
+                        />
+                        Active
+                      </label>
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void saveStaffEdit(u.id)}
+                          className="px-2.5 py-1 bg-[#EAEAEA] text-[#09090B] font-semibold cursor-pointer"
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingStaffId(null)}
+                          className="px-2 py-1 border border-[#3F3F46] text-[#A1A1AA] cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="text-white font-medium">{u.display_name}</span>{' '}
+                        <span className="text-[#71717A] break-all">({u.email})</span>
+                        {isSelf && <span className="ml-2 text-[10px] text-[#EAB308]">(You)</span>}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`px-1.5 py-0.5 border text-[10px] uppercase ${
+                            Number(u.is_active) === 1
+                              ? 'border-[#22C55E]/50 text-[#86EFAC]'
+                              : 'border-[#EF4444]/50 text-[#FCA5A5]'
+                          }`}
+                        >
+                          {Number(u.is_active) === 1 ? 'Active' : 'Disabled'}
+                        </span>
+                        <span className="text-[#A1A1AA]">
+                          {u.role} · {u.totp_enabled ? '2FA ON' : '2FA OFF'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingStaffId(u.id);
+                            setEditStaff({
+                              displayName: u.display_name,
+                              role: u.role as AdminRole,
+                              isActive: Number(u.is_active) === 1,
+                              password: '',
+                            });
+                          }}
+                          className="px-2 py-1 border border-[#3F3F46] text-white hover:border-white cursor-pointer"
+                          title="Edit staff"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                        {!isSelf && !isOwner && (
+                          <button
+                            type="button"
+                            onClick={() => confirmDeleteStaff(u)}
+                            className="px-2 py-1 border border-[#3F3F46] text-[#FCA5A5] hover:border-[#EF4444] cursor-pointer"
+                            title="Delete staff"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <span className="text-[#A1A1AA]">
-                  {u.role} · {u.totp_enabled ? '2FA ON' : '2FA OFF'}
-                </span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
+        {confirmModalEl}
       </div>
     );
   }
 
-  // Store Settings: Delivery Zones, Payments, Store Meta (Section 17)
+  // Store Settings: Delivery Zones, Payments, ntfy, Store Meta (Section 17)
+  const addShippingZone = () => {
+    if (!newZoneName.trim()) return;
+    const newZone: ShippingZone = {
+      id: `zone-${Date.now().toString(36)}`,
+      name: newZoneName.trim(),
+      cityMatch: newZoneCity.trim() || null,
+      ratePaisa: pkrToPaisa(Math.max(0, Number(newZoneFeePkr || 0))),
+      estimatedDaysMin: Math.max(1, Number(newZoneMinDays || 1)),
+      estimatedDaysMax: Math.max(1, Number(newZoneMaxDays || 3)),
+      estimateDisclaimer: 'Estimated delivery window (not guaranteed)',
+      isDefault: false,
+      isActive: true,
+    };
+    setZones((prev) => [...prev, newZone]);
+    setNewZoneName('');
+    setNewZoneCity('');
+    setMsg('New zone added to draft list — click "Save Shipping" to persist.');
+  };
+
+  const confirmDeleteZone = (z: ShippingZone) => {
+    setConfirmState({
+      title: `Delete Shipping Zone "${z.name}"?`,
+      description: 'At least one active shipping zone must remain for checkout to work.',
+      confirmLabel: 'Delete Zone',
+      tone: 'danger',
+      onConfirm: () =>
+        runConfirm(async () => {
+          setErr(null);
+          try {
+            await adminFetch(`/admin/settings/shipping/${z.id}`, { method: 'DELETE' });
+            setZones((prev) => prev.filter((item) => item.id !== z.id));
+            setMsg(`Deleted shipping zone "${z.name}".`);
+            setConfirmState(null);
+            await loadData();
+          } catch (e2) {
+            const msgText = e2 instanceof Error ? e2.message : 'Unable to delete shipping zone.';
+            if (msgText.toLowerCase().includes('not found')) {
+              setZones((prev) => prev.filter((item) => item.id !== z.id));
+              setMsg(`Removed unsaved shipping zone "${z.name}".`);
+            } else {
+              setErr(msgText);
+            }
+            setConfirmState(null);
+          }
+        }),
+    });
+  };
+
   const saveShipping = async () => {
     setErr(null);
-    await adminFetch('/admin/settings/shipping', { method: 'PUT', body: JSON.stringify({ zones }) });
-    setMsg('Shipping zones updated.');
+    setMsg(null);
+    try {
+      await adminFetch('/admin/settings/shipping', { method: 'PUT', body: JSON.stringify({ zones }) });
+      setMsg('Shipping zones updated.');
+      await loadData();
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : 'Failed to save shipping zones.');
+    }
   };
 
   const savePayments = async () => {
     setErr(null);
-    await adminFetch('/admin/settings/payments', { method: 'PUT', body: JSON.stringify({ methods: payments }) });
-    setMsg('Payment methods updated.');
+    setMsg(null);
+    try {
+      await adminFetch('/admin/settings/payments', { method: 'PUT', body: JSON.stringify({ methods: payments }) });
+      setMsg('Payment methods updated.');
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : 'Failed to save payment methods.');
+    }
   };
 
   const saveStoreMeta = async () => {
     if (!bundle) return;
-    await adminFetch('/admin/site/draft', { method: 'PUT', body: JSON.stringify({ bundle, note: 'Store meta update' }) });
-    await adminFetch('/admin/site/publish', { method: 'POST', body: JSON.stringify({ note: 'Published store settings' }) });
-    setMsg('Store contact & Instagram details saved & published.');
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await adminFetch<{ ok: boolean; storeMeta: SiteBundle['storeMeta'] }>('/admin/site/meta', {
+        method: 'PATCH',
+        body: JSON.stringify({ storeMeta: bundle.storeMeta }),
+      });
+      if (res.storeMeta) {
+        setBundle((prev) => (prev ? { ...prev, storeMeta: res.storeMeta } : prev));
+      }
+      setMsg('Store contact & identity saved live (Visual Builder draft left untouched).');
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : 'Failed to save store metadata.');
+    }
   };
 
   const generateSecureTopic = () => {
@@ -947,10 +1675,10 @@ export function MarketingPromosSettings({
     <div className="space-y-6">
       <div>
         <h1 style={{ fontFamily: '"Cinzel", Georgia, serif' }} className="text-2xl text-white">
-          Store Settings
+          17. Store Settings
         </h1>
         <p className="text-xs text-[#A1A1AA]">
-          Configure Karachi vs Outside-Karachi delivery fees, manual payment accounts, and studio metadata.
+          Configure shipping zones, manual payment accounts, ntfy alerts, and studio identity.
         </p>
       </div>
       {msg && <div className="border border-[#22C55E]/50 bg-[#22C55E]/10 p-3 text-xs text-[#86EFAC]">{msg}</div>}
@@ -958,24 +1686,101 @@ export function MarketingPromosSettings({
 
       {/* Delivery Zones */}
       <div className="border border-[#27272A] bg-[#0B0B0D] p-5 space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-white">Shipping Zones (PKR)</h2>
           <button
             type="button"
             onClick={() => void saveShipping()}
-            className="px-3 py-1.5 bg-[#EAEAEA] text-[#09090B] text-xs font-semibold uppercase inline-flex items-center gap-1 cursor-pointer"
+            className="px-3 py-1.5 bg-[#EAEAEA] text-[#09090B] text-xs font-semibold uppercase inline-flex items-center gap-1 cursor-pointer hover:bg-white"
           >
             <Check className="w-3.5 h-3.5" /> Save Shipping
           </button>
         </div>
+
+        {/* Add new shipping zone */}
+        <div className="border border-[#27272A] bg-[#111114] p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 items-end">
+          <input
+            type="text"
+            placeholder="Zone name (e.g. Express Lahore)"
+            value={newZoneName}
+            onChange={(e) => setNewZoneName(e.target.value)}
+            className="h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
+          />
+          <input
+            type="text"
+            placeholder="City match (optional)"
+            value={newZoneCity}
+            onChange={(e) => setNewZoneCity(e.target.value)}
+            className="h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
+          />
+          <input
+            type="number"
+            placeholder="Fee (PKR)"
+            value={newZoneFeePkr}
+            onChange={(e) => setNewZoneFeePkr(e.target.value)}
+            className="h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
+          />
+          <input
+            type="number"
+            placeholder="Min days"
+            value={newZoneMinDays}
+            onChange={(e) => setNewZoneMinDays(e.target.value)}
+            className="h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
+          />
+          <input
+            type="number"
+            placeholder="Max days"
+            value={newZoneMaxDays}
+            onChange={(e) => setNewZoneMaxDays(e.target.value)}
+            className="h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
+          />
+          <button
+            type="button"
+            onClick={addShippingZone}
+            className="h-8 px-3 border border-[#3F3F46] text-xs text-white hover:border-white inline-flex items-center justify-center gap-1 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" /> Add Zone
+          </button>
+        </div>
+
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {zones.map((z) => (
             <div key={z.id} className="border border-[#27272A] bg-[#111114] p-4 space-y-3">
-              <div className="flex justify-between text-xs text-white font-semibold">
-                <span>{z.name}</span>
-                <span>{formatPKR(z.ratePaisa)}</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <input
+                  type="text"
+                  value={z.name}
+                  onChange={(e) =>
+                    setZones((prev) =>
+                      prev.map((item) => (item.id === z.id ? { ...item, name: e.target.value } : item))
+                    )
+                  }
+                  className="flex-1 min-w-[140px] h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white font-semibold"
+                />
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="text-[#EAEAEA] tabular-nums">{formatPKR(z.ratePaisa)}</span>
+                  <button
+                    type="button"
+                    onClick={() => confirmDeleteZone(z)}
+                    className="p-1 border border-[#3F3F46] text-[#FCA5A5] hover:border-[#EF4444] cursor-pointer"
+                    title="Delete shipping zone"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
-              <div className="grid grid-cols-3 gap-2">
+              <input
+                type="text"
+                placeholder="City match (comma-separated, blank for fallback)"
+                value={z.cityMatch || ''}
+                onChange={(e) =>
+                  setZones((prev) =>
+                    prev.map((item) => (item.id === z.id ? { ...item, cityMatch: e.target.value || null } : item))
+                  )
+                }
+                className="w-full h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-[#D4D4D8]"
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <div>
                   <label className="block text-[10px] text-[#A1A1AA] mb-1">Fee (PKR)</label>
                   <input
@@ -1024,6 +1829,7 @@ export function MarketingPromosSettings({
               </div>
               <input
                 type="text"
+                placeholder="Estimate disclaimer"
                 value={z.estimateDisclaimer}
                 onChange={(e) =>
                   setZones((prev) =>
@@ -1032,6 +1838,32 @@ export function MarketingPromosSettings({
                 }
                 className="w-full h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-[#A1A1AA]"
               />
+              <div className="flex flex-wrap items-center gap-4 text-[11px] text-[#D4D4D8]">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={z.isActive}
+                    onChange={(e) =>
+                      setZones((prev) =>
+                        prev.map((item) => (item.id === z.id ? { ...item, isActive: e.target.checked } : item))
+                      )
+                    }
+                  />
+                  Active
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={z.isDefault}
+                    onChange={(e) =>
+                      setZones((prev) =>
+                        prev.map((item) => (item.id === z.id ? { ...item, isDefault: e.target.checked } : item))
+                      )
+                    }
+                  />
+                  Default Zone
+                </label>
+              </div>
             </div>
           ))}
         </div>
@@ -1039,12 +1871,12 @@ export function MarketingPromosSettings({
 
       {/* Payment Methods */}
       <div className="border border-[#27272A] bg-[#0B0B0D] p-5 space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-white">Payment Methods & Verification Accounts</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-white">Payment Methods &amp; Verification Accounts</h2>
           <button
             type="button"
             onClick={() => void savePayments()}
-            className="px-3 py-1.5 bg-[#EAEAEA] text-[#09090B] text-xs font-semibold uppercase inline-flex items-center gap-1 cursor-pointer"
+            className="px-3 py-1.5 bg-[#EAEAEA] text-[#09090B] text-xs font-semibold uppercase inline-flex items-center gap-1 cursor-pointer hover:bg-white"
           >
             <Check className="w-3.5 h-3.5" /> Save Payments
           </button>
@@ -1052,20 +1884,34 @@ export function MarketingPromosSettings({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {payments.map((pm) => (
             <div key={pm.method} className="border border-[#27272A] bg-[#111114] p-4 space-y-2.5">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-white">{pm.method}</span>
-                <label className="text-xs text-[#D4D4D8] flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={pm.enabled}
-                    onChange={(e) =>
-                      setPayments((prev) =>
-                        prev.map((m) => (m.method === pm.method ? { ...m, enabled: e.target.checked } : m))
-                      )
-                    }
-                  />
-                  Enabled
-                </label>
+                <div className="flex flex-wrap items-center gap-3 text-xs text-[#D4D4D8]">
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={pm.requiresProof}
+                      onChange={(e) =>
+                        setPayments((prev) =>
+                          prev.map((m) => (m.method === pm.method ? { ...m, requiresProof: e.target.checked } : m))
+                        )
+                      }
+                    />
+                    Requires Proof
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={pm.enabled}
+                      onChange={(e) =>
+                        setPayments((prev) =>
+                          prev.map((m) => (m.method === pm.method ? { ...m, enabled: e.target.checked } : m))
+                        )
+                      }
+                    />
+                    Enabled
+                  </label>
+                </div>
               </div>
               <input
                 type="text"
@@ -1079,7 +1925,7 @@ export function MarketingPromosSettings({
                 className="w-full h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
               />
               {pm.method !== 'COD' && (
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <input
                     type="text"
                     placeholder="Account Title"
@@ -1291,14 +2137,19 @@ export function MarketingPromosSettings({
       {/* Store Meta */}
       {bundle && (
         <div className="border border-[#27272A] bg-[#0B0B0D] p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-white">Store Identity & Contact</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-white">Store Identity &amp; Contact</h2>
+              <p className="text-[11px] text-[#71717A]">
+                Updates store contact details directly on Live &amp; Draft without publishing unrelated Visual Builder edits.
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => void saveStoreMeta()}
-              className="px-3 py-1.5 border border-[#3F3F46] text-xs text-white hover:border-white cursor-pointer"
+              className="px-3 py-1.5 bg-[#EAEAEA] text-[#09090B] text-xs font-semibold uppercase hover:bg-white cursor-pointer"
             >
-              Publish Store Meta
+              Save Store Meta
             </button>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1338,6 +2189,7 @@ export function MarketingPromosSettings({
           </div>
         </div>
       )}
+      {confirmModalEl}
     </div>
   );
 }

@@ -143,7 +143,10 @@ export function createApiApp() {
       return c.json({ error: 'Site configuration unavailable' }, 503);
     }
     const products = await listProducts(c.env, { includeNonPublished: false });
-    return c.json({ bundle, products });
+    const { results: categories } = await c.env.DB.prepare(
+      `SELECT id, name, slug, description, sort_order FROM categories WHERE is_active = 1 ORDER BY sort_order ASC, name ASC`
+    ).all();
+    return c.json({ bundle, products, categories });
   });
 
   app.get('/api/storefront/products', async (c) => {

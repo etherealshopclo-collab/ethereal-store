@@ -195,6 +195,36 @@ export async function getStorageReport(env: Env): Promise<StorageReport> {
 
 export async function findMediaUsages(env: Env, mediaAssetId: string): Promise<MediaUsageRef[]> {
   const usages: MediaUsageRef[] = [];
+  const seen = new Set<string>();
+  const addUsage = (ref: MediaUsageRef) => {
+    const key = `${ref.entityType}:${ref.entityId}:${ref.label}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    usages.push(ref);
+  };
+
+  const assetRow = await env.DB.prepare(
+    `SELECT url, cloudinary_public_id, COALESCE(storage_key, r2_key) AS storage_key FROM media_assets WHERE id = ?`
+  )
+    .bind(mediaAssetId)
+    .first<{ url: string | null; cloudinary_public_id: string | null; storage_key: string | null }>();
+
+  const assetUrl = (assetRow?.url || '').trim();
+  const assetPublicId = (assetRow?.cloudinary_public_id || '').trim();
+  const assetStorageKey = (assetRow?.storage_key || '').trim();
+  const encodedStorageKey = assetStorageKey ? encodeURIComponent(assetStorageKey) : '';
+
+  const matches = (value: string | null | undefined): boolean => {
+    if (!value) return false;
+    const v = value.trim();
+    if (!v) return false;
+    if (v === mediaAssetId) return true;
+    if (assetUrl && (v === assetUrl || v.includes(assetUrl))) return true;
+    if (assetPublicId && v.includes(assetPublicId)) return true;
+    if (encodedStorageKey && v.includes(encodedStorageKey)) return true;
+    if (assetStorageKey && v.includes(assetStorageKey)) return true;
+    return false;
+  };
 
   const { results: prodRows } = await env.DB.prepare(
     `SELECT p.id, p.name FROM product_images pi JOIN products p ON p.id = pi.product_id WHERE pi.media_asset_id = ?`
@@ -202,49 +232,63 @@ export async function findMediaUsages(env: Env, mediaAssetId: string): Promise<M
     .bind(mediaAssetId)
     .all<{ id: string; name: string }>();
   for (const p of prodRows) {
-    usages.push({ entityType: 'product', entityId: p.id, label: `Product: ${p.name}` });
+    addUsage({ entityType: 'product', entityId: p.id, label: `Product: ${p.name}` });
   }
 
   const { results: svRows } = await env.DB.prepare(
-    `SELECT id, status, version_number, bundle_json FROM site_versions WHERE status IN ('draft', 'published')`
+    `SELECT id, status, version_number, bundle_json FROM site_versions WHERE status IN ('draft', 'published', 'archived')`
   ).all<{ id: string; status: string; version_number: number; bundle_json: string }>();
 
   for (const sv of svRows) {
     try {
       const bundle = JSON.parse(sv.bundle_json) as SiteBundle;
+      const svTag = `${sv.status} v${sv.version_number}`;
       if (
-        bundle.header.desktopLogoMediaId === mediaAssetId ||
-        bundle.header.mobileLogoMediaId === mediaAssetId ||
-        bundle.header.faviconMediaId === mediaAssetId
+        matches(bundle.header?.desktopLogoMediaId) ||
+        matches(bundle.header?.mobileLogoMediaId) ||
+        matches(bundle.header?.faviconMediaId)
       ) {
-        usages.push({
+        addUsage({
           entityType: 'site_setting',
           entityId: sv.id,
-          label: `Header Logo/Favicon (${sv.status} v${sv.version_number})`,
+          label: `Header Logo/Favicon (${svTag})`,
         });
       }
-      for (const page of bundle.pages) {
+      for (const page of bundle.pages || []) {
         if (
-          page.bannerMediaId === mediaAssetId ||
-          page.bannerMobileMediaId === mediaAssetId ||
-          page.ogImageMediaId === mediaAssetId
+          matches(page.bannerMediaId) ||
+          matches(page.bannerMobileMediaId) ||
+          matches(page.ogImageMediaId)
         ) {
-          usages.push({
+          addUsage({
             entityType: 'page_section',
             entityId: page.id,
-            label: `Page Banner: ${page.title} (${sv.status})`,
+            label: `Page Banner/OG: ${page.title} (${svTag})`,
           });
         }
-        for (const sec of page.sections) {
+        for (const sec of page.sections || []) {
+          const secLabel = sec.heading || sec.type;
           if (
-            sec.backgroundMediaId === mediaAssetId ||
-            sec.backgroundMobileMediaId === mediaAssetId ||
-            sec.foregroundMediaId === mediaAssetId
+            matches(sec.backgroundMediaId) ||
+            matches(sec.backgroundMobileMediaId) ||
+            matches(sec.foregroundMediaId)
           ) {
-            usages.push({
+            addUsage({
               entityType: 'page_section',
               entityId: sec.id,
-              label: `Section "${sec.heading || sec.type}" on ${page.title} (${sv.status})`,
+              label: `Section "${secLabel}" on ${page.title} (${svTag})`,
+            });
+          }
+          if (
+            matches(sec.heroLogoImageUrl) ||
+            matches(sec.frontImageUrl) ||
+            matches(sec.revealBackgroundImageUrl) ||
+            matches(sec.revealBackgroundMobileImageUrl)
+          ) {
+            addUsage({
+              entityType: 'page_section',
+              entityId: sec.id,
+              label: `Hero Media URL "${secLabel}" on ${page.title} (${svTag})`,
             });
           }
         }
@@ -521,6 +565,77 @@ export async function deleteMediaAsset(
   await env.DB.prepare(`DELETE FROM media_assets WHERE id = ?`).bind(id).run();
   await recordAuditLog(env, actorUserId, actorEmail, 'media_deleted', 'media_asset', id, {
     storageProvider: row.storage_provider || 'local',
+    storageKey: row.storage_key,
+  });
+}
+
+export async function updateMediaMetadata(
+  env: Env,
+  id: string,
+  patch: { altText?: string; focalPoint?: string; objectFit?: 'cover' | 'contain' },
+  actorUserId: string,
+  actorEmail: string
+) {
+  const row = await env.DB.prepare(
+    `SELECT id, COALESCE(storage_key, r2_key) AS storage_key, alt_text, focal_point, object_fit
+     FROM media_assets WHERE id = ? AND archived_at IS NULL`
+  )
+    .bind(id)
+    .first<{ id: string; storage_key: string; alt_text: string | null; focal_point: string | null; object_fit: string | null }>();
+  if (!row) throw new Error('Media asset not found');
+  if (row.storage_key.startsWith('proofs/')) {
+    throw new Error('Private payment proofs cannot be edited in public media library.');
+  }
+
+  const nextAlt = patch.altText !== undefined ? patch.altText.trim().slice(0, 200) : (row.alt_text ?? '');
+  const nextFocal = patch.focalPoint !== undefined ? patch.focalPoint.trim().slice(0, 60) || 'center center' : (row.focal_point ?? 'center center');
+  const nextFit = patch.objectFit === 'contain' || patch.objectFit === 'cover' ? patch.objectFit : ((row.object_fit as 'cover' | 'contain') || 'cover');
+
+  await env.DB.prepare(
+    `UPDATE media_assets SET alt_text = ?, focal_point = ?, object_fit = ? WHERE id = ?`
+  )
+    .bind(nextAlt, nextFocal, nextFit, id)
+    .run();
+
+  await recordAuditLog(env, actorUserId, actorEmail, 'media_metadata_updated', 'media_asset', id, {
+    altText: nextAlt,
+    focalPoint: nextFocal,
+    objectFit: nextFit,
+  });
+
+  return env.DB.prepare(
+    `SELECT id, COALESCE(storage_key, r2_key) AS storage_key, storage_provider, cloudinary_public_id,
+            url, mime_type, size_bytes, width, height, sha256, alt_text, focal_point, object_fit,
+            mobile_r2_key, mobile_url, created_at, archived_at
+     FROM media_assets WHERE id = ?`
+  )
+    .bind(id)
+    .first<Record<string, unknown>>();
+}
+
+export async function deleteBackupRun(
+  env: Env,
+  backupId: string,
+  actorUserId: string,
+  actorEmail: string
+): Promise<void> {
+  const row = await env.DB.prepare(
+    `SELECT id, COALESCE(storage_key, r2_key) AS storage_key, manifest_key, backup_type
+     FROM backup_runs WHERE id = ?`
+  )
+    .bind(backupId)
+    .first<{ id: string; storage_key: string; manifest_key: string | null; backup_type: string }>();
+  if (!row) throw new Error('Backup snapshot not found.');
+
+  if (row.storage_key) {
+    await deletePrivateObjectAllVersions(env, row.storage_key).catch(() => {});
+  }
+  if (row.manifest_key) {
+    await deletePrivateObjectAllVersions(env, row.manifest_key).catch(() => {});
+  }
+  await env.DB.prepare(`DELETE FROM backup_runs WHERE id = ?`).bind(backupId).run();
+  await recordAuditLog(env, actorUserId, actorEmail, 'backup_deleted', 'backup_run', backupId, {
+    backupType: row.backup_type,
     storageKey: row.storage_key,
   });
 }

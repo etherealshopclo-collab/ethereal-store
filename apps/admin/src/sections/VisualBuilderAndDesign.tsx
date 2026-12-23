@@ -27,6 +27,7 @@ import {
   type StorefrontPage,
 } from '@ethereal/shared';
 import { adminFetch, buildStorefrontUrl } from '../api';
+import { ConfirmModal } from '../components/ConfirmModal';
 import { MediaPickerModal, type AdminMediaRow } from '../components/MediaPickerModal';
 
 type BuilderMode = 'builder' | 'header_footer' | 'pages_content' | 'seo';
@@ -81,14 +82,42 @@ interface MediaPickerTarget {
   onSelectAsset?: (asset: AdminMediaRow) => void;
 }
 
+const SYSTEM_SLUGS = new Set([
+  '/',
+  '/shop',
+  '/product',
+  '/about',
+  '/contact',
+  '/faq',
+  '/shipping',
+  '/returns',
+  '/privacy',
+  '/terms',
+  '/cart',
+  '/checkout',
+  '/track',
+]);
+
+interface PendingConfirm {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  tone: 'danger' | 'warning' | 'neutral';
+  onConfirm: () => Promise<void>;
+}
+
 export function VisualBuilderAndDesign({
   mode,
   onRequireReauth,
+  onDirtyChange,
 }: {
   mode: BuilderMode;
   onRequireReauth: (retryAction: () => Promise<void>) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const [draft, setDraft] = useState<SiteBundle | null>(null);
+  const [publishedJson, setPublishedJson] = useState<string>('');
+  const [savedDraftJson, setSavedDraftJson] = useState<string>('');
   const [undoStack, setUndoStack] = useState<SiteBundle[]>([]);
   const [redoStack, setRedoStack] = useState<SiteBundle[]>([]);
   const [history, setHistory] = useState<
@@ -117,6 +146,8 @@ export function VisualBuilderAndDesign({
   const [newPageSlug, setNewPageSlug] = useState('');
   const [contentFilter, setContentFilter] = useState('');
   const [mediaTarget, setMediaTarget] = useState<MediaPickerTarget | null>(null);
+  const [confirmState, setConfirmState] = useState<PendingConfirm | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   const loadAll = useCallback(async () => {
     setErr(null);
@@ -132,15 +163,23 @@ export function VisualBuilderAndDesign({
       ]);
       const base = bundleRes.draft || bundleRes.published;
       if (base) {
+        const serializedBase = JSON.stringify(base);
         setDraft(base);
+        setSavedDraftJson(serializedBase);
+        setPublishedJson(bundleRes.published ? JSON.stringify(bundleRes.published) : '');
         setUndoStack([]);
         setRedoStack([]);
         setUnsavedChanges(false);
-        const firstPage = base.pages.find((p) => p.id === selectedPageId) || base.pages[0];
-        if (firstPage) {
-          setSelectedPageId(firstPage.id);
-          setSelectedSectionId(firstPage.sections[0]?.id || null);
-        }
+        setSelectedPageId((prevId) => {
+          const match = base.pages.find((p) => p.id === prevId) || base.pages[0];
+          if (match) {
+            setSelectedSectionId((prevSec) =>
+              match.sections.some((s) => s.id === prevSec) ? prevSec : match.sections[0]?.id || null
+            );
+            return match.id;
+          }
+          return prevId;
+        });
       }
       setHistory(bundleRes.history);
       setPreviewToken(bundleRes.previewToken);
@@ -148,23 +187,34 @@ export function VisualBuilderAndDesign({
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Unable to load website builder configuration.');
     }
-  }, [selectedPageId]);
+  }, []);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
 
+  useEffect(() => {
+    onDirtyChange?.(unsavedChanges);
+  }, [unsavedChanges, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
+
   const mutateDraft = useCallback(
     (updater: (prev: SiteBundle) => SiteBundle) => {
       setDraft((prev) => {
         if (!prev) return prev;
+        const next = updater(prev);
         setUndoStack((u) => [...u.slice(-19), prev]);
         setRedoStack([]);
-        setUnsavedChanges(true);
-        return updater(prev);
+        setUnsavedChanges(JSON.stringify(next) !== savedDraftJson);
+        return next;
       });
     },
-    []
+    [savedDraftJson]
   );
 
   const handleUndo = () => {
@@ -195,6 +245,7 @@ export function VisualBuilderAndDesign({
         method: 'PUT',
         body: JSON.stringify({ bundle: draft, note: 'Updated via Admin Visual Builder' }),
       });
+      setSavedDraftJson(JSON.stringify(draft));
       setUnsavedChanges(false);
       setPreviewKey((k) => k + 1);
       setMsg('Draft saved. Preview refreshed below (live customers still see published version until you Publish).');
@@ -276,6 +327,44 @@ export function VisualBuilderAndDesign({
     }
     return warnings;
   }, [draft]);
+
+  const hasUnpublishedDraft = Boolean(publishedJson) && savedDraftJson !== publishedJson;
+
+  const statusBadge = unsavedChanges ? (
+    <span className="px-2 py-0.5 text-[10px] uppercase tracking-wider border border-[#EAB308]/60 bg-[#EAB308]/10 text-[#FDE047]">
+      Unsaved Edits
+    </span>
+  ) : hasUnpublishedDraft ? (
+    <span className="px-2 py-0.5 text-[10px] uppercase tracking-wider border border-[#3B82F6]/60 bg-[#3B82F6]/10 text-[#93C5FD]">
+      Unpublished Draft Changes
+    </span>
+  ) : (
+    <span className="px-2 py-0.5 text-[10px] uppercase tracking-wider border border-[#22C55E]/50 bg-[#22C55E]/10 text-[#86EFAC]">
+      Live In Sync
+    </span>
+  );
+
+  const runConfirm = async (fn: () => Promise<void>) => {
+    setConfirmBusy(true);
+    try {
+      await fn();
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
+  const confirmModalEl = (
+    <ConfirmModal
+      open={Boolean(confirmState)}
+      title={confirmState?.title || ''}
+      description={confirmState?.description || ''}
+      confirmLabel={confirmState?.confirmLabel}
+      tone={confirmState?.tone}
+      busy={confirmBusy}
+      onConfirm={() => confirmState?.onConfirm()}
+      onCancel={() => setConfirmState(null)}
+    />
+  );
 
   if (!draft) {
     return <p className="text-xs text-[#A1A1AA]">Loading ETHEREAL site configuration...</p>;
@@ -406,14 +495,17 @@ export function VisualBuilderAndDesign({
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 style={{ fontFamily: '"Cinzel", Georgia, serif' }} className="text-2xl text-white">
-              Header & Footer Designer
-            </h1>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 style={{ fontFamily: '"Cinzel", Georgia, serif' }} className="text-2xl text-white">
+                11. Header &amp; Footer
+              </h1>
+              {statusBadge}
+            </div>
             <p className="text-xs text-[#A1A1AA]">
               Edit navigation links, announcement bar, brand logos, trust strip, and social handles.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={busy}
@@ -505,52 +597,99 @@ export function VisualBuilderAndDesign({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#27272A]">
-              <button
-                type="button"
-                onClick={() =>
-                  setMediaTarget({
-                    label: 'Desktop Logo Image',
-                    selectedId: draft.header.desktopLogoMediaId,
-                    onSelect: (id) =>
-                      mutateDraft((p) => ({ ...p, header: { ...p.header, desktopLogoMediaId: id } })),
-                  })
-                }
-                className="p-2.5 border border-[#27272A] text-left hover:border-white cursor-pointer"
-              >
-                <span className="block text-[10px] text-[#A1A1AA]">Desktop Logo</span>
-                <span className="text-[11px] text-white truncate block">{draft.header.desktopLogoMediaId || 'Wordmark'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setMediaTarget({
-                    label: 'Mobile Logo Image',
-                    selectedId: draft.header.mobileLogoMediaId,
-                    onSelect: (id) =>
-                      mutateDraft((p) => ({ ...p, header: { ...p.header, mobileLogoMediaId: id } })),
-                  })
-                }
-                className="p-2.5 border border-[#27272A] text-left hover:border-white cursor-pointer"
-              >
-                <span className="block text-[10px] text-[#A1A1AA]">Mobile Logo</span>
-                <span className="text-[11px] text-white truncate block">{draft.header.mobileLogoMediaId || 'Wordmark'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setMediaTarget({
-                    label: 'Browser Favicon',
-                    selectedId: draft.header.faviconMediaId,
-                    onSelect: (id) =>
-                      mutateDraft((p) => ({ ...p, header: { ...p.header, faviconMediaId: id } })),
-                  })
-                }
-                className="p-2.5 border border-[#27272A] text-left hover:border-white cursor-pointer"
-              >
-                <span className="block text-[10px] text-[#A1A1AA]">Favicon</span>
-                <span className="text-[11px] text-white truncate block">{draft.header.faviconMediaId || 'Default'}</span>
-              </button>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-[#27272A]">
+              <div className="border border-[#27272A] p-2 space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMediaTarget({
+                      label: 'Desktop Logo Image',
+                      selectedId: draft.header.desktopLogoMediaId,
+                      onSelect: (id) =>
+                        mutateDraft((p) => ({ ...p, header: { ...p.header, desktopLogoMediaId: id } })),
+                    })
+                  }
+                  className="w-full text-left cursor-pointer hover:text-white"
+                >
+                  <span className="block text-[10px] text-[#A1A1AA]">Desktop Logo</span>
+                  <span className="text-[11px] text-white truncate block">
+                    {draft.header.desktopLogoMediaId || 'Wordmark Text'}
+                  </span>
+                </button>
+                {draft.header.desktopLogoMediaId && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      mutateDraft((p) => ({ ...p, header: { ...p.header, desktopLogoMediaId: null } }))
+                    }
+                    className="text-[10px] text-[#FCA5A5] hover:underline cursor-pointer"
+                  >
+                    Clear / Revert to Text
+                  </button>
+                )}
+              </div>
+
+              <div className="border border-[#27272A] p-2 space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMediaTarget({
+                      label: 'Mobile Logo Image',
+                      selectedId: draft.header.mobileLogoMediaId,
+                      onSelect: (id) =>
+                        mutateDraft((p) => ({ ...p, header: { ...p.header, mobileLogoMediaId: id } })),
+                    })
+                  }
+                  className="w-full text-left cursor-pointer hover:text-white"
+                >
+                  <span className="block text-[10px] text-[#A1A1AA]">Mobile Logo</span>
+                  <span className="text-[11px] text-white truncate block">
+                    {draft.header.mobileLogoMediaId || 'Wordmark Text'}
+                  </span>
+                </button>
+                {draft.header.mobileLogoMediaId && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      mutateDraft((p) => ({ ...p, header: { ...p.header, mobileLogoMediaId: null } }))
+                    }
+                    className="text-[10px] text-[#FCA5A5] hover:underline cursor-pointer"
+                  >
+                    Clear / Revert to Text
+                  </button>
+                )}
+              </div>
+
+              <div className="border border-[#27272A] p-2 space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMediaTarget({
+                      label: 'Browser Favicon',
+                      selectedId: draft.header.faviconMediaId,
+                      onSelect: (id) =>
+                        mutateDraft((p) => ({ ...p, header: { ...p.header, faviconMediaId: id } })),
+                    })
+                  }
+                  className="w-full text-left cursor-pointer hover:text-white"
+                >
+                  <span className="block text-[10px] text-[#A1A1AA]">Favicon</span>
+                  <span className="text-[11px] text-white truncate block">
+                    {draft.header.faviconMediaId || 'Default'}
+                  </span>
+                </button>
+                {draft.header.faviconMediaId && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      mutateDraft((p) => ({ ...p, header: { ...p.header, faviconMediaId: null } }))
+                    }
+                    className="text-[10px] text-[#FCA5A5] hover:underline cursor-pointer"
+                  >
+                    Clear / Remove Icon
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="space-y-2 pt-2 border-t border-[#27272A]">
@@ -576,7 +715,7 @@ export function VisualBuilderAndDesign({
                 </button>
               </div>
               {draft.header.navLinks.map((link, idx) => (
-                <div key={link.id} className="grid grid-cols-12 gap-2 items-center">
+                <div key={link.id} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center border border-[#1C1C21] sm:border-0 p-2 sm:p-0">
                   <input
                     type="text"
                     value={link.label}
@@ -589,7 +728,7 @@ export function VisualBuilderAndDesign({
                         },
                       }))
                     }
-                    className="col-span-4 h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
+                    className="sm:col-span-4 h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
                   />
                   <input
                     type="text"
@@ -603,41 +742,53 @@ export function VisualBuilderAndDesign({
                         },
                       }))
                     }
-                    className="col-span-5 h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
+                    className="sm:col-span-5 h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
                   />
-                  <label className="col-span-2 text-[11px] text-[#A1A1AA] flex items-center gap-1">
-                    <input
-                      type="checkbox"
-                      checked={link.visible}
-                      onChange={(e) =>
-                        mutateDraft((p) => ({
-                          ...p,
-                          header: {
-                            ...p.header,
-                            navLinks: p.header.navLinks.map((n) =>
-                              n.id === link.id ? { ...n, visible: e.target.checked } : n
-                            ),
+                  <div className="sm:col-span-3 flex items-center justify-between gap-2">
+                    <label className="text-[11px] text-[#A1A1AA] flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={link.visible}
+                        onChange={(e) =>
+                          mutateDraft((p) => ({
+                            ...p,
+                            header: {
+                              ...p.header,
+                              navLinks: p.header.navLinks.map((n) =>
+                                n.id === link.id ? { ...n, visible: e.target.checked } : n
+                              ),
+                            },
+                          }))
+                        }
+                      />
+                      Show
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfirmState({
+                          title: `Remove Navigation Link "${link.label}"?`,
+                          description: 'This removes the link from the draft header menu. Publish Live to apply to customers.',
+                          confirmLabel: 'Remove Link',
+                          tone: 'warning',
+                          onConfirm: async () => {
+                            mutateDraft((p) => ({
+                              ...p,
+                              header: {
+                                ...p.header,
+                                navLinks: p.header.navLinks.filter((_, i) => i !== idx),
+                              },
+                            }));
+                            setConfirmState(null);
                           },
-                        }))
+                        })
                       }
-                    />
-                    Show
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      mutateDraft((p) => ({
-                        ...p,
-                        header: {
-                          ...p.header,
-                          navLinks: p.header.navLinks.filter((_, i) => i !== idx),
-                        },
-                      }))
-                    }
-                    className="col-span-1 text-[#FCA5A5] hover:text-[#EF4444] cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                      className="text-[#FCA5A5] hover:text-[#EF4444] cursor-pointer p-1"
+                      title="Delete nav link"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -817,6 +968,7 @@ export function VisualBuilderAndDesign({
             }
           }}
         />
+        {confirmModalEl}
       </div>
     );
   }
@@ -831,14 +983,17 @@ export function VisualBuilderAndDesign({
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 style={{ fontFamily: '"Cinzel", Georgia, serif' }} className="text-2xl text-white">
-              Pages & Copy Editor
-            </h1>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 style={{ fontFamily: '"Cinzel", Georgia, serif' }} className="text-2xl text-white">
+                12. Pages &amp; Content
+              </h1>
+              {statusBadge}
+            </div>
             <p className="text-xs text-[#A1A1AA]">
-              Edit every storefront headline, button label, policy notice, and page banner image.
+              Create, rename, or remove custom pages, edit page banners, and customize every storefront copy string.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={busy}
@@ -861,70 +1016,227 @@ export function VisualBuilderAndDesign({
         {msg && <div className="border border-[#22C55E]/50 bg-[#22C55E]/10 p-3 text-xs text-[#86EFAC]">{msg}</div>}
         {err && <div className="border border-[#EF4444]/50 bg-[#EF4444]/10 p-3 text-xs text-[#FCA5A5]">{err}</div>}
 
+        {/* Create Custom Page */}
+        <div className="border border-[#27272A] bg-[#0B0B0D] p-5 space-y-3">
+          <h2 className="text-sm font-semibold text-white">Create Custom Page</h2>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              placeholder="Title (e.g. Lookbook)"
+              value={newPageTitle}
+              onChange={(e) => setNewPageTitle(e.target.value)}
+              className="flex-1 h-9 px-3 bg-[#050505] border border-[#27272A] text-xs text-white"
+            />
+            <input
+              type="text"
+              placeholder="/lookbook"
+              value={newPageSlug}
+              onChange={(e) => setNewPageSlug(e.target.value)}
+              className="sm:w-48 h-9 px-3 bg-[#050505] border border-[#27272A] text-xs text-white"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                if (!newPageTitle.trim()) return;
+                const slug =
+                  '/' +
+                  (newPageSlug.trim() || newPageTitle.trim())
+                    .toLowerCase()
+                    .replace(/^\/+/, '')
+                    .replace(/[^a-z0-9-]+/g, '-');
+                if (draft.pages.some((pg) => pg.slug.toLowerCase() === slug.toLowerCase())) {
+                  setErr(`A page with slug "${slug}" already exists.`);
+                  return;
+                }
+                const id = `page-${Date.now().toString(36)}`;
+                mutateDraft((prev) => ({
+                  ...prev,
+                  pages: [
+                    ...prev.pages,
+                    {
+                      id,
+                      slug,
+                      title: newPageTitle.trim(),
+                      pageType: 'custom',
+                      isPublished: true,
+                      seoTitle: `${newPageTitle.trim()} — ETHEREAL`,
+                      seoDescription: newPageTitle.trim(),
+                      ogImageMediaId: null,
+                      bannerMediaId: null,
+                      bannerMobileMediaId: null,
+                      bannerTitle: newPageTitle.trim().toUpperCase(),
+                      bannerSubtitle: '',
+                      sections: [
+                        {
+                          id: `sec-${Date.now().toString(36)}`,
+                          type: 'brand_intro',
+                          visible: true,
+                          visibleDesktop: true,
+                          visibleMobile: true,
+                          order: 1,
+                          heading: newPageTitle.trim(),
+                          body: 'Add your lookbook or brand story content here.',
+                        },
+                      ],
+                    },
+                  ],
+                }));
+                setSelectedPageId(id);
+                setNewPageTitle('');
+                setNewPageSlug('');
+                setErr(null);
+                setMsg(`Created draft page "${newPageTitle.trim()}" (${slug}). Save Draft or Publish Live.`);
+              }}
+              className="px-4 h-9 bg-[#EAEAEA] text-[#09090B] text-xs font-semibold uppercase cursor-pointer hover:bg-white inline-flex items-center justify-center gap-1"
+            >
+              <Plus className="w-3.5 h-3.5" /> Add Page
+            </button>
+          </div>
+        </div>
+
         <div className="border border-[#27272A] bg-[#0B0B0D] p-5 space-y-4">
-          <h2 className="text-sm font-semibold text-white">Page Banner Images & Titles</h2>
+          <h2 className="text-sm font-semibold text-white">Pages, Banner Images &amp; Titles</h2>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {draft.pages.map((page) => (
-              <div key={page.id} className="border border-[#27272A] bg-[#111114] p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-white">
-                    {page.title} <span className="text-[#71717A]">({page.slug})</span>
-                  </span>
-                  <label className="text-[11px] text-[#A1A1AA] flex items-center gap-1.5">
+            {draft.pages.map((page) => {
+              const isCustom = page.pageType === 'custom' && !SYSTEM_SLUGS.has(page.slug.toLowerCase());
+              return (
+                <div key={page.id} className="border border-[#27272A] bg-[#111114] p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-white">
+                      {page.title} <span className="text-[#71717A]">({page.slug})</span>
+                      {!isCustom && <span className="ml-2 text-[10px] uppercase text-[#71717A]">System</span>}
+                    </span>
+                    <div className="flex items-center gap-2.5">
+                      <label className="text-[11px] text-[#A1A1AA] flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={page.isPublished}
+                          onChange={(e) => updatePage(page.id, (p) => ({ ...p, isPublished: e.target.checked }))}
+                        />
+                        Published
+                      </label>
+                      {isCustom && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConfirmState({
+                              title: `Delete Custom Page "${page.title}"?`,
+                              description: `This removes "${page.slug}" from the draft bundle. Publish Live to apply to the storefront.`,
+                              confirmLabel: 'Delete Page',
+                              tone: 'danger',
+                              onConfirm: async () => {
+                                mutateDraft((prev) => ({
+                                  ...prev,
+                                  pages: prev.pages.filter((pg) => pg.id !== page.id),
+                                }));
+                                if (selectedPageId === page.id) {
+                                  setSelectedPageId(draft.pages[0]?.id || 'page-home');
+                                }
+                                setConfirmState(null);
+                              },
+                            })
+                          }
+                          className="p-1 border border-[#3F3F46] text-[#FCA5A5] hover:border-[#EF4444] cursor-pointer"
+                          title="Delete custom page"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {isCustom && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        placeholder="Page Title"
+                        value={page.title}
+                        onChange={(e) => updatePage(page.id, (p) => ({ ...p, title: e.target.value }))}
+                        className="h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
+                      />
+                      <input
+                        type="text"
+                        placeholder="/custom-slug"
+                        value={page.slug}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          const cleaned = '/' + raw.toLowerCase().replace(/^\/+/, '').replace(/[^a-z0-9-]+/g, '-');
+                          updatePage(page.id, (p) => ({ ...p, slug: cleaned }));
+                        }}
+                        className="h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white font-mono"
+                      />
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <input
-                      type="checkbox"
-                      checked={page.isPublished}
-                      onChange={(e) => updatePage(page.id, (p) => ({ ...p, isPublished: e.target.checked }))}
+                      type="text"
+                      placeholder="Banner Title"
+                      value={page.bannerTitle}
+                      onChange={(e) => updatePage(page.id, (p) => ({ ...p, bannerTitle: e.target.value }))}
+                      className="h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
                     />
-                    Published
-                  </label>
+                    <input
+                      type="text"
+                      placeholder="Banner Subtitle"
+                      value={page.bannerSubtitle}
+                      onChange={(e) => updatePage(page.id, (p) => ({ ...p, bannerSubtitle: e.target.value }))}
+                      className="h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMediaTarget({
+                            label: `${page.title} Desktop Banner`,
+                            selectedId: page.bannerMediaId,
+                            onSelect: (id) => updatePage(page.id, (p) => ({ ...p, bannerMediaId: id })),
+                          })
+                        }
+                        className="flex-1 min-w-0 px-2 py-1.5 border border-[#3F3F46] text-[#D4D4D8] hover:border-white text-left truncate cursor-pointer"
+                      >
+                        Desktop: {page.bannerMediaId || 'None'}
+                      </button>
+                      {page.bannerMediaId && (
+                        <button
+                          type="button"
+                          onClick={() => updatePage(page.id, (p) => ({ ...p, bannerMediaId: null }))}
+                          className="px-2 py-1.5 border border-[#27272A] text-[#FCA5A5] hover:border-[#EF4444] cursor-pointer"
+                          title="Clear desktop banner"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMediaTarget({
+                            label: `${page.title} Mobile Banner`,
+                            selectedId: page.bannerMobileMediaId,
+                            onSelect: (id) => updatePage(page.id, (p) => ({ ...p, bannerMobileMediaId: id })),
+                          })
+                        }
+                        className="flex-1 min-w-0 px-2 py-1.5 border border-[#3F3F46] text-[#D4D4D8] hover:border-white text-left truncate cursor-pointer"
+                      >
+                        Mobile: {page.bannerMobileMediaId || 'Desktop fallback'}
+                      </button>
+                      {page.bannerMobileMediaId && (
+                        <button
+                          type="button"
+                          onClick={() => updatePage(page.id, (p) => ({ ...p, bannerMobileMediaId: null }))}
+                          className="px-2 py-1.5 border border-[#27272A] text-[#FCA5A5] hover:border-[#EF4444] cursor-pointer"
+                          title="Clear mobile banner"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    placeholder="Banner Title"
-                    value={page.bannerTitle}
-                    onChange={(e) => updatePage(page.id, (p) => ({ ...p, bannerTitle: e.target.value }))}
-                    className="h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Banner Subtitle"
-                    value={page.bannerSubtitle}
-                    onChange={(e) => updatePage(page.id, (p) => ({ ...p, bannerSubtitle: e.target.value }))}
-                    className="h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setMediaTarget({
-                        label: `${page.title} Desktop Banner`,
-                        selectedId: page.bannerMediaId,
-                        onSelect: (id) => updatePage(page.id, (p) => ({ ...p, bannerMediaId: id })),
-                      })
-                    }
-                    className="px-2 py-1.5 border border-[#3F3F46] text-[#D4D4D8] hover:border-white text-left truncate cursor-pointer"
-                  >
-                    Desktop Banner: {page.bannerMediaId || 'Default'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setMediaTarget({
-                        label: `${page.title} Mobile Banner`,
-                        selectedId: page.bannerMobileMediaId,
-                        onSelect: (id) => updatePage(page.id, (p) => ({ ...p, bannerMobileMediaId: id })),
-                      })
-                    }
-                    className="px-2 py-1.5 border border-[#3F3F46] text-[#D4D4D8] hover:border-white text-left truncate cursor-pointer"
-                  >
-                    Mobile Banner: {page.bannerMobileMediaId || 'Desktop fallback'}
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 
@@ -936,13 +1248,13 @@ export function VisualBuilderAndDesign({
               placeholder="Filter key (e.g. home., checkout., policies.)..."
               value={contentFilter}
               onChange={(e) => setContentFilter(e.target.value)}
-              className="h-9 px-3 bg-[#050505] border border-[#27272A] text-xs text-white w-72"
+              className="h-9 px-3 bg-[#050505] border border-[#27272A] text-xs text-white w-full sm:w-72"
             />
           </div>
           <div className="space-y-2 max-h-[540px] overflow-y-auto pr-1">
             {allKeys.map((key) => (
               <div key={key} className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center border-b border-[#1C1C21] pb-2">
-                <code className="md:col-span-4 text-[11px] text-[#A1A1AA]">{key}</code>
+                <code className="md:col-span-4 text-[11px] text-[#A1A1AA] break-all">{key}</code>
                 <input
                   type="text"
                   value={draft.content[key] ?? DEFAULT_CONTENT_STRINGS[key] ?? ''}
@@ -992,6 +1304,7 @@ export function VisualBuilderAndDesign({
             }
           }}
         />
+        {confirmModalEl}
       </div>
     );
   }
@@ -1002,14 +1315,17 @@ export function VisualBuilderAndDesign({
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 style={{ fontFamily: '"Cinzel", Georgia, serif' }} className="text-2xl text-white">
-              SEO & Discovery Settings
-            </h1>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 style={{ fontFamily: '"Cinzel", Georgia, serif' }} className="text-2xl text-white">
+                13. SEO Settings
+              </h1>
+              {statusBadge}
+            </div>
             <p className="text-xs text-[#A1A1AA]">
               Per-page meta titles, descriptions, social share OG images, and live sitemap/robots links.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <a
               href="/api/storefront/sitemap.xml"
               target="_blank"
@@ -1044,11 +1360,12 @@ export function VisualBuilderAndDesign({
         </div>
 
         {msg && <div className="border border-[#22C55E]/50 bg-[#22C55E]/10 p-3 text-xs text-[#86EFAC]">{msg}</div>}
+        {err && <div className="border border-[#EF4444]/50 bg-[#EF4444]/10 p-3 text-xs text-[#FCA5A5]">{err}</div>}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {draft.pages.map((page) => (
             <div key={page.id} className="border border-[#27272A] bg-[#0B0B0D] p-4 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-white">{page.title}</h2>
                 <code className="text-[11px] text-[#71717A]">{page.slug}</code>
               </div>
@@ -1070,19 +1387,30 @@ export function VisualBuilderAndDesign({
                   className="w-full p-2.5 bg-[#050505] border border-[#27272A] text-xs text-white"
                 />
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  setMediaTarget({
-                    label: `${page.title} OpenGraph Image`,
-                    selectedId: page.ogImageMediaId,
-                    onSelect: (id) => updatePage(page.id, (p) => ({ ...p, ogImageMediaId: id })),
-                  })
-                }
-                className="px-3 py-1.5 border border-[#3F3F46] text-[11px] text-[#D4D4D8] hover:border-white cursor-pointer"
-              >
-                OG Social Image: {page.ogImageMediaId || 'Default Banner'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMediaTarget({
+                      label: `${page.title} OpenGraph Image`,
+                      selectedId: page.ogImageMediaId,
+                      onSelect: (id) => updatePage(page.id, (p) => ({ ...p, ogImageMediaId: id })),
+                    })
+                  }
+                  className="px-3 py-1.5 border border-[#3F3F46] text-[11px] text-[#D4D4D8] hover:border-white cursor-pointer"
+                >
+                  OG Social Image: {page.ogImageMediaId || 'None'}
+                </button>
+                {page.ogImageMediaId && (
+                  <button
+                    type="button"
+                    onClick={() => updatePage(page.id, (p) => ({ ...p, ogImageMediaId: null }))}
+                    className="px-2.5 py-1.5 border border-[#27272A] text-[11px] text-[#FCA5A5] hover:border-[#EF4444] cursor-pointer"
+                  >
+                    Clear OG Image
+                  </button>
+                )}
+              </div>
             </div>
           ))}
         </div>
@@ -1129,15 +1457,11 @@ export function VisualBuilderAndDesign({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#27272A] pb-4">
         <div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <h1 style={{ fontFamily: '"Cinzel", Georgia, serif' }} className="text-2xl text-white">
-              Website Visual Builder
+              10. Visual Builder
             </h1>
-            {unsavedChanges && (
-              <span className="px-2 py-0.5 text-[10px] uppercase tracking-wider border border-[#EAB308]/60 text-[#FDE047]">
-                Unsaved Draft Edits
-              </span>
-            )}
+            {statusBadge}
           </div>
           <p className="text-xs text-[#A1A1AA]">
             Edit Home featured products, backgrounds, theme colors, typography, and page sections with draft preview.
@@ -1243,77 +1567,9 @@ export function VisualBuilderAndDesign({
         <div className="xl:col-span-5 border border-[#27272A] bg-[#0B0B0D] p-4 space-y-4 max-h-[82vh] overflow-y-auto">
           {designSubTab === 'sections' && activePage && (
             <>
-              {/* Create Custom Page */}
-              <div className="border-b border-[#27272A] pb-3 space-y-2">
-                <p className="text-[11px] uppercase tracking-wider text-[#A1A1AA]">Add Custom Page</p>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    placeholder="Title (e.g. Lookbook)"
-                    value={newPageTitle}
-                    onChange={(e) => setNewPageTitle(e.target.value)}
-                    className="flex-1 h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
-                  />
-                  <input
-                    type="text"
-                    placeholder="/lookbook"
-                    value={newPageSlug}
-                    onChange={(e) => setNewPageSlug(e.target.value)}
-                    className="w-28 h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!newPageTitle.trim()) return;
-                      const slug =
-                        '/' +
-                        (newPageSlug.trim() || newPageTitle.trim())
-                          .toLowerCase()
-                          .replace(/^\/+/, '')
-                          .replace(/[^a-z0-9-]+/g, '-');
-                      const id = `page-${Date.now().toString(36)}`;
-                      mutateDraft((prev) => ({
-                        ...prev,
-                        pages: [
-                          ...prev.pages,
-                          {
-                            id,
-                            slug,
-                            title: newPageTitle.trim(),
-                            pageType: 'custom',
-                            isPublished: true,
-                            seoTitle: `${newPageTitle.trim()} — ETHEREAL`,
-                            seoDescription: newPageTitle.trim(),
-                            ogImageMediaId: 'media-banner-shop',
-                            bannerMediaId: 'media-banner-shop',
-                            bannerMobileMediaId: null,
-                            bannerTitle: newPageTitle.trim().toUpperCase(),
-                            bannerSubtitle: '',
-                            sections: [
-                              {
-                                id: `sec-${Date.now().toString(36)}`,
-                                type: 'brand_intro',
-                                visible: true,
-                                visibleDesktop: true,
-                                visibleMobile: true,
-                                order: 1,
-                                heading: newPageTitle.trim(),
-                                body: 'Add your lookbook or brand story content here.',
-                              },
-                            ],
-                          },
-                        ],
-                      }));
-                      setSelectedPageId(id);
-                      setNewPageTitle('');
-                      setNewPageSlug('');
-                    }}
-                    className="px-2.5 h-8 bg-[#EAEAEA] text-[#09090B] text-xs font-semibold cursor-pointer"
-                  >
-                    Add
-                  </button>
-                </div>
-              </div>
+              <p className="border-b border-[#27272A] pb-2.5 text-[11px] text-[#71717A]">
+                Create, rename, or remove custom pages inside <strong className="text-[#D4D4D8]">12. Pages &amp; Content</strong>.
+              </p>
 
               {/* Section Order List */}
               <div className="space-y-2">
@@ -1402,10 +1658,22 @@ export function VisualBuilderAndDesign({
                       <button
                         type="button"
                         onClick={() =>
-                          updatePage(activePage.id, (p) => ({
-                            ...p,
-                            sections: p.sections.filter((s) => s.id !== sec.id),
-                          }))
+                          setConfirmState({
+                            title: `Delete Section "${sec.heading || sec.type}"?`,
+                            description: 'This removes the section from the current draft page. Publish Live to apply to customers.',
+                            confirmLabel: 'Delete Section',
+                            tone: 'danger',
+                            onConfirm: async () => {
+                              updatePage(activePage.id, (p) => {
+                                const nextSections = p.sections.filter((s) => s.id !== sec.id);
+                                if (selectedSectionId === sec.id) {
+                                  setSelectedSectionId(nextSections[0]?.id || null);
+                                }
+                                return { ...p, sections: nextSections };
+                              });
+                              setConfirmState(null);
+                            },
+                          })
                         }
                         className="p-1 text-[#FCA5A5] hover:text-[#EF4444] cursor-pointer"
                         title="Delete section"
@@ -1478,23 +1746,38 @@ export function VisualBuilderAndDesign({
                     </div>
                   </div>
 
-                  <div>
-                    <label className="block text-[10px] text-[#A1A1AA] mb-1">Subheading / Body</label>
-                    <textarea
-                      rows={2}
-                      value={activeSection.subheading || activeSection.body || ''}
-                      onChange={(e) =>
-                        updateSection(activePage.id, activeSection.id, (s) => ({
-                          ...s,
-                          subheading: e.target.value,
-                          body: e.target.value,
-                        }))
-                      }
-                      className="w-full p-2 bg-[#050505] border border-[#27272A] text-xs text-white"
-                    />
+                  <div className="space-y-2">
+                    <div>
+                      <label className="block text-[10px] text-[#A1A1AA] mb-1">Subheading</label>
+                      <input
+                        type="text"
+                        value={activeSection.subheading || ''}
+                        onChange={(e) =>
+                          updateSection(activePage.id, activeSection.id, (s) => ({
+                            ...s,
+                            subheading: e.target.value,
+                          }))
+                        }
+                        className="w-full h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-[#A1A1AA] mb-1">Body Copy</label>
+                      <textarea
+                        rows={2}
+                        value={activeSection.body || ''}
+                        onChange={(e) =>
+                          updateSection(activePage.id, activeSection.id, (s) => ({
+                            ...s,
+                            body: e.target.value,
+                          }))
+                        }
+                        className="w-full p-2 bg-[#050505] border border-[#27272A] text-xs text-white"
+                      />
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <div>
                       <label className="block text-[10px] text-[#A1A1AA] mb-1">Primary Button Label</label>
                       <input
@@ -1507,7 +1790,7 @@ export function VisualBuilderAndDesign({
                       />
                     </div>
                     <div>
-                      <label className="block text-[10px] text-[#A1A1AA] mb-1">Button Link</label>
+                      <label className="block text-[10px] text-[#A1A1AA] mb-1">Primary Button Link</label>
                       <input
                         type="text"
                         value={activeSection.ctaHref || ''}
@@ -1517,50 +1800,328 @@ export function VisualBuilderAndDesign({
                         className="w-full h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
                       />
                     </div>
+                    <div>
+                      <label className="block text-[10px] text-[#A1A1AA] mb-1">Secondary Button Label (opt)</label>
+                      <input
+                        type="text"
+                        value={activeSection.secondaryCtaLabel || ''}
+                        onChange={(e) =>
+                          updateSection(activePage.id, activeSection.id, (s) => ({
+                            ...s,
+                            secondaryCtaLabel: e.target.value,
+                          }))
+                        }
+                        className="w-full h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-[#A1A1AA] mb-1">Secondary Button Link (opt)</label>
+                      <input
+                        type="text"
+                        value={activeSection.secondaryCtaHref || ''}
+                        onChange={(e) =>
+                          updateSection(activePage.id, activeSection.id, (s) => ({
+                            ...s,
+                            secondaryCtaHref: e.target.value,
+                          }))
+                        }
+                        className="w-full h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
+                      />
+                    </div>
                   </div>
+
+                  {/* Layout & Spacing Controls */}
+                  <div className="border border-[#27272A] bg-[#111114] p-3 space-y-2">
+                    <p className="text-[11px] font-semibold text-white">Layout &amp; Spacing</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[10px] text-[#A1A1AA] mb-1">Padding Top (px)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={240}
+                          value={activeSection.paddingTopPx ?? 48}
+                          onChange={(e) =>
+                            updateSection(activePage.id, activeSection.id, (s) => ({
+                              ...s,
+                              paddingTopPx: Math.max(0, Number(e.target.value || 0)),
+                            }))
+                          }
+                          className="w-full h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-[#A1A1AA] mb-1">Padding Bottom (px)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={240}
+                          value={activeSection.paddingBottomPx ?? 48}
+                          onChange={(e) =>
+                            updateSection(activePage.id, activeSection.id, (s) => ({
+                              ...s,
+                              paddingBottomPx: Math.max(0, Number(e.target.value || 0)),
+                            }))
+                          }
+                          className="w-full h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-[#A1A1AA] mb-1">Text Align</label>
+                        <select
+                          value={activeSection.textAlign || 'center'}
+                          onChange={(e) =>
+                            updateSection(activePage.id, activeSection.id, (s) => ({
+                              ...s,
+                              textAlign: e.target.value as 'left' | 'center' | 'right',
+                            }))
+                          }
+                          className="w-full h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
+                        >
+                          <option value="left">Left</option>
+                          <option value="center">Center</option>
+                          <option value="right">Right</option>
+                        </select>
+                      </div>
+                    </div>
+                    {activeSection.type === 'spacer' && (
+                      <div>
+                        <label className="block text-[10px] text-[#A1A1AA] mb-1">Spacer Height (px)</label>
+                        <input
+                          type="number"
+                          min={8}
+                          max={320}
+                          value={activeSection.spacerHeightPx ?? 48}
+                          onChange={(e) =>
+                            updateSection(activePage.id, activeSection.id, (s) => ({
+                              ...s,
+                              spacerHeightPx: Math.max(8, Number(e.target.value || 48)),
+                            }))
+                          }
+                          className="w-full h-8 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
+                        />
+                      </div>
+                    )}
+                    {activeSection.type !== 'hero' && (
+                      <div>
+                        <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] mb-1">
+                          <span>Overlay Opacity</span>
+                          <span className="font-mono text-white">
+                            {(activeSection.overlayOpacity ?? 0.45).toFixed(2)}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={0.95}
+                          step={0.05}
+                          value={activeSection.overlayOpacity ?? 0.45}
+                          onChange={(e) =>
+                            updateSection(activePage.id, activeSection.id, (s) => ({
+                              ...s,
+                              overlayOpacity: Number(e.target.value),
+                            }))
+                          }
+                          className="w-full accent-white cursor-pointer"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Image + Text Split Foreground Media Picker */}
+                  {activeSection.type === 'image_text' && (
+                    <div className="border border-[#27272A] bg-[#111114] p-3 space-y-2">
+                      <p className="text-[11px] font-semibold text-white">Split Feature Image (Foreground)</p>
+                      <div className="flex items-center gap-1.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setMediaTarget({
+                              label: 'Image + Text Feature Image',
+                              selectedId: activeSection.foregroundMediaId,
+                              onSelect: (id) =>
+                                updateSection(activePage.id, activeSection.id, (s) => ({
+                                  ...s,
+                                  foregroundMediaId: id,
+                                })),
+                            })
+                          }
+                          className="flex-1 min-w-0 px-2 py-1.5 border border-[#3F3F46] text-[#D4D4D8] hover:border-white text-left truncate cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <Upload className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{activeSection.foregroundMediaId || 'Choose Feature Image'}</span>
+                        </button>
+                        {activeSection.foregroundMediaId && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateSection(activePage.id, activeSection.id, (s) => ({
+                                ...s,
+                                foregroundMediaId: null,
+                              }))
+                            }
+                            className="px-2 py-1.5 border border-[#27272A] text-[#FCA5A5] hover:border-[#EF4444] cursor-pointer"
+                            title="Clear foreground image"
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* FAQ Items Editor */}
+                  {activeSection.type === 'faq' && (
+                    <div className="border border-[#27272A] bg-[#111114] p-3 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <p className="text-[11px] font-semibold text-white">FAQ Questions &amp; Answers</p>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateSection(activePage.id, activeSection.id, (s) => ({
+                              ...s,
+                              faqItems: [
+                                ...(s.faqItems || []),
+                                { id: `faq-${Date.now().toString(36)}`, question: 'New Question', answer: 'Answer here.' },
+                              ],
+                            }))
+                          }
+                          className="text-[11px] text-[#EAEAEA] hover:underline cursor-pointer"
+                        >
+                          + Add Q&amp;A
+                        </button>
+                      </div>
+                      <div className="space-y-2">
+                        {(activeSection.faqItems || []).map((item, fIdx) => (
+                          <div key={item.id} className="border border-[#27272A] bg-[#050505] p-2 space-y-1.5">
+                            <div className="flex gap-1.5">
+                              <input
+                                type="text"
+                                placeholder="Question"
+                                value={item.question}
+                                onChange={(e) =>
+                                  updateSection(activePage.id, activeSection.id, (s) => ({
+                                    ...s,
+                                    faqItems: (s.faqItems || []).map((f, idx) =>
+                                      idx === fIdx ? { ...f, question: e.target.value } : f
+                                    ),
+                                  }))
+                                }
+                                className="flex-1 h-7 px-2 bg-[#0B0B0D] border border-[#27272A] text-[11px] text-white"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateSection(activePage.id, activeSection.id, (s) => ({
+                                    ...s,
+                                    faqItems: (s.faqItems || []).filter((_, idx) => idx !== fIdx),
+                                  }))
+                                }
+                                className="px-1.5 border border-[#27272A] text-[#FCA5A5] cursor-pointer"
+                                title="Remove FAQ item"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                            <textarea
+                              rows={2}
+                              placeholder="Answer"
+                              value={item.answer}
+                              onChange={(e) =>
+                                updateSection(activePage.id, activeSection.id, (s) => ({
+                                  ...s,
+                                  faqItems: (s.faqItems || []).map((f, idx) =>
+                                    idx === fIdx ? { ...f, answer: e.target.value } : f
+                                  ),
+                                }))
+                              }
+                              className="w-full p-2 bg-[#0B0B0D] border border-[#27272A] text-[11px] text-[#D4D4D8]"
+                            />
+                          </div>
+                        ))}
+                        {(activeSection.faqItems || []).length === 0 && (
+                          <p className="text-[11px] text-[#71717A]">No FAQ entries yet. Click &ldquo;+ Add Q&amp;A&rdquo; above.</p>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Background Image Controls */}
                   <div className="border border-[#27272A] bg-[#111114] p-3 space-y-2.5">
-                    <p className="text-[11px] font-semibold text-white">Section Background Image (Desktop & Mobile)</p>
-                    <div className="grid grid-cols-2 gap-2 text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setMediaTarget({
-                            label: 'Desktop Section Background',
-                            selectedId: activeSection.backgroundMediaId,
-                            onSelect: (id) =>
+                    <p className="text-[11px] font-semibold text-white">Section Background Image (Desktop &amp; Mobile)</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setMediaTarget({
+                              label: 'Desktop Section Background',
+                              selectedId: activeSection.backgroundMediaId,
+                              onSelect: (id) =>
+                                updateSection(activePage.id, activeSection.id, (s) => ({
+                                  ...s,
+                                  backgroundMediaId: id,
+                                })),
+                            })
+                          }
+                          className="flex-1 min-w-0 px-2 py-1.5 border border-[#3F3F46] text-[#D4D4D8] hover:border-white text-left truncate cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <Upload className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{activeSection.backgroundMediaId || 'Desktop BG'}</span>
+                        </button>
+                        {activeSection.backgroundMediaId && (
+                          <button
+                            type="button"
+                            onClick={() =>
                               updateSection(activePage.id, activeSection.id, (s) => ({
                                 ...s,
-                                backgroundMediaId: id,
-                              })),
-                          })
-                        }
-                        className="px-2 py-1.5 border border-[#3F3F46] text-[#D4D4D8] hover:border-white text-left truncate cursor-pointer inline-flex items-center gap-1"
-                      >
-                        <Upload className="w-3 h-3 shrink-0" />
-                        <span className="truncate">{activeSection.backgroundMediaId || 'Desktop BG'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setMediaTarget({
-                            label: 'Mobile Section Background',
-                            selectedId: activeSection.backgroundMobileMediaId,
-                            onSelect: (id) =>
+                                backgroundMediaId: null,
+                              }))
+                            }
+                            className="px-2 py-1.5 border border-[#27272A] text-[#FCA5A5] hover:border-[#EF4444] cursor-pointer"
+                            title="Clear desktop background"
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setMediaTarget({
+                              label: 'Mobile Section Background',
+                              selectedId: activeSection.backgroundMobileMediaId,
+                              onSelect: (id) =>
+                                updateSection(activePage.id, activeSection.id, (s) => ({
+                                  ...s,
+                                  backgroundMobileMediaId: id,
+                                })),
+                            })
+                          }
+                          className="flex-1 min-w-0 px-2 py-1.5 border border-[#3F3F46] text-[#D4D4D8] hover:border-white text-left truncate cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <Upload className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{activeSection.backgroundMobileMediaId || 'Mobile BG'}</span>
+                        </button>
+                        {activeSection.backgroundMobileMediaId && (
+                          <button
+                            type="button"
+                            onClick={() =>
                               updateSection(activePage.id, activeSection.id, (s) => ({
                                 ...s,
-                                backgroundMobileMediaId: id,
-                              })),
-                          })
-                        }
-                        className="px-2 py-1.5 border border-[#3F3F46] text-[#D4D4D8] hover:border-white text-left truncate cursor-pointer inline-flex items-center gap-1"
-                      >
-                        <Upload className="w-3 h-3 shrink-0" />
-                        <span className="truncate">{activeSection.backgroundMobileMediaId || 'Mobile BG'}</span>
-                      </button>
+                                backgroundMobileMediaId: null,
+                              }))
+                            }
+                            className="px-2 py-1.5 border border-[#27272A] text-[#FCA5A5] hover:border-[#EF4444] cursor-pointer"
+                            title="Clear mobile background"
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <div>
                         <label className="block text-[10px] text-[#A1A1AA] mb-1">Focal Point</label>
                         <select
@@ -1726,13 +2287,15 @@ export function VisualBuilderAndDesign({
                             type="text"
                             placeholder="Hero logo URL (blank uses default ETHEREAL SVG wordmark)"
                             value={activeSection.heroLogoImageUrl ?? activeSection.frontImageUrl ?? ''}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const val = e.target.value;
                               updateSection(activePage.id, activeSection.id, (s) => ({
                                 ...s,
-                                heroLogoImageUrl: e.target.value,
-                                frontImageUrl: e.target.value,
-                              }))
-                            }
+                                heroLogoImageUrl: val,
+                                frontImageUrl: val,
+                                foregroundMediaId: val.trim() ? s.foregroundMediaId : null,
+                              }));
+                            }}
                             className="w-full h-8 px-2 bg-[#050505] border border-[#27272A] text-[11px] text-white"
                           />
                           <input
@@ -1897,16 +2460,17 @@ export function VisualBuilderAndDesign({
                                 {activeSection.revealBackgroundImageUrl ? 'Desktop BG ✓' : 'Desktop BG'}
                               </span>
                             </button>
-                            {activeSection.revealBackgroundImageUrl && (
+                            {(activeSection.revealBackgroundImageUrl || activeSection.backgroundMediaId) && (
                               <button
                                 type="button"
                                 onClick={() =>
                                   updateSection(activePage.id, activeSection.id, (s) => ({
                                     ...s,
+                                    backgroundMediaId: null,
                                     revealBackgroundImageUrl: '',
                                   }))
                                 }
-                                className="h-8 px-1.5 border border-[#27272A] text-[10px] text-[#A1A1AA] hover:text-white cursor-pointer"
+                                className="h-8 px-1.5 border border-[#27272A] text-[10px] text-[#FCA5A5] hover:border-[#EF4444] cursor-pointer"
                                 title="Clear desktop revealed background"
                               >
                                 ×
@@ -1942,16 +2506,17 @@ export function VisualBuilderAndDesign({
                                   : 'Mobile Override'}
                               </span>
                             </button>
-                            {activeSection.revealBackgroundMobileImageUrl && (
+                            {(activeSection.revealBackgroundMobileImageUrl || activeSection.backgroundMobileMediaId) && (
                               <button
                                 type="button"
                                 onClick={() =>
                                   updateSection(activePage.id, activeSection.id, (s) => ({
                                     ...s,
+                                    backgroundMobileMediaId: null,
                                     revealBackgroundMobileImageUrl: '',
                                   }))
                                 }
-                                className="h-8 px-1.5 border border-[#27272A] text-[10px] text-[#A1A1AA] hover:text-white cursor-pointer"
+                                className="h-8 px-1.5 border border-[#27272A] text-[10px] text-[#FCA5A5] hover:border-[#EF4444] cursor-pointer"
                                 title="Clear mobile revealed background override"
                               >
                                 ×
@@ -2119,6 +2684,23 @@ export function VisualBuilderAndDesign({
                               }
                             />
                             Screen Shake
+                          </label>
+                          <label className="flex items-center gap-1.5">
+                            <span className="text-[#A1A1AA]">Dust:</span>
+                            <select
+                              value={activeSection.dustIntensity || 'medium'}
+                              onChange={(e) =>
+                                updateSection(activePage.id, activeSection.id, (s) => ({
+                                  ...s,
+                                  dustIntensity: e.target.value as 'low' | 'medium' | 'high',
+                                }))
+                              }
+                              className="h-7 px-1.5 bg-[#050505] border border-[#27272A] text-[11px] text-white"
+                            >
+                              <option value="low">Low</option>
+                              <option value="medium">Medium</option>
+                              <option value="high">High</option>
+                            </select>
                           </label>
                         </div>
                       </div>
@@ -2312,24 +2894,42 @@ export function VisualBuilderAndDesign({
                     activeSection.type === 'product_collection' ||
                     activeSection.type === 'new_arrivals') && (
                     <div className="border border-[#27272A] bg-[#111114] p-3 space-y-2.5">
-                      <div className="flex items-center justify-between">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="text-[11px] font-semibold text-white">
                           Featured Products Selector
                         </p>
-                        <select
-                          value={activeSection.columnsDesktop || 2}
-                          onChange={(e) =>
-                            updateSection(activePage.id, activeSection.id, (s) => ({
-                              ...s,
-                              columnsDesktop: Number(e.target.value) as 2 | 3 | 4,
-                            }))
-                          }
-                          className="h-7 px-2 bg-[#050505] border border-[#27272A] text-[11px] text-white"
-                        >
-                          <option value={2}>2 Columns (Ref Home)</option>
-                          <option value={3}>3 Columns</option>
-                          <option value={4}>4 Columns</option>
-                        </select>
+                        <div className="flex items-center gap-2">
+                          <label className="text-[10px] text-[#A1A1AA] inline-flex items-center gap-1">
+                            Max:
+                            <input
+                              type="number"
+                              min={1}
+                              max={24}
+                              value={activeSection.maxProducts ?? 4}
+                              onChange={(e) =>
+                                updateSection(activePage.id, activeSection.id, (s) => ({
+                                  ...s,
+                                  maxProducts: Math.max(1, Number(e.target.value || 1)),
+                                }))
+                              }
+                              className="w-12 h-7 px-1.5 bg-[#050505] border border-[#27272A] text-[11px] text-white text-right"
+                            />
+                          </label>
+                          <select
+                            value={activeSection.columnsDesktop || 2}
+                            onChange={(e) =>
+                              updateSection(activePage.id, activeSection.id, (s) => ({
+                                ...s,
+                                columnsDesktop: Number(e.target.value) as 2 | 3 | 4,
+                              }))
+                            }
+                            className="h-7 px-2 bg-[#050505] border border-[#27272A] text-[11px] text-white"
+                          >
+                            <option value={2}>2 Columns (Ref Home)</option>
+                            <option value={3}>3 Columns</option>
+                            <option value={4}>4 Columns</option>
+                          </select>
+                        </div>
                       </div>
                       <p className="text-[11px] text-[#71717A]">
                         Pick any published products from your catalogue (initially The Blade & I Rejected Humanity).
@@ -2546,7 +3146,19 @@ export function VisualBuilderAndDesign({
                     {h.status !== 'draft' && (
                       <button
                         type="button"
-                        onClick={() => void rollbackVersion(h.id)}
+                        onClick={() =>
+                          setConfirmState({
+                            title: `Rollback Storefront to v${h.version_number}?`,
+                            description: `This publishes snapshot v${h.version_number} immediately to live customers. Owner re-authentication may be required.`,
+                            confirmLabel: `Rollback to v${h.version_number}`,
+                            tone: 'warning',
+                            onConfirm: () =>
+                              runConfirm(async () => {
+                                setConfirmState(null);
+                                await rollbackVersion(h.id);
+                              }),
+                          })
+                        }
                         className="px-2.5 py-1.5 border border-[#3F3F46] text-[11px] text-white hover:border-white cursor-pointer"
                       >
                         Rollback
@@ -2561,12 +3173,12 @@ export function VisualBuilderAndDesign({
 
         {/* Live Storefront Preview Frame */}
         <div className="xl:col-span-7 border border-[#27272A] bg-[#0B0B0D] flex flex-col">
-          <div className="p-3 border-b border-[#27272A] flex items-center justify-between gap-2">
+          <div className="p-3 border-b border-[#27272A] flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs text-[#D4D4D8]">
               <span>Live Draft Preview:</span>
               <code className="text-[11px] text-[#A1A1AA]">{activePage?.slug || '/'}</code>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setPreviewDevice('desktop')}
@@ -2644,6 +3256,7 @@ export function VisualBuilderAndDesign({
           }
         }}
       />
+      {confirmModalEl}
     </div>
   );
 }

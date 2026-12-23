@@ -1,16 +1,18 @@
-import { useEffect } from 'react';
 import { DEFAULT_PAGES } from '@ethereal/shared';
 import { useStore } from '../context/StoreContext';
 import { PageSectionRenderer } from '../components/PageSectionRenderer';
+import { usePageSeo } from '../components/usePageSeo';
 
 export function HomePage() {
-  const { bundle } = useStore();
+  const { bundle, resolveMediaUrl } = useStore();
   const homePage =
     bundle.pages.find((p) => p.slug === '/') ?? DEFAULT_PAGES.find((p) => p.slug === '/')!;
 
-  useEffect(() => {
-    document.title = homePage.seoTitle || 'ETHEREAL — Designed to stand apart.';
-  }, [homePage.seoTitle]);
+  usePageSeo({
+    title: homePage.seoTitle || 'ETHEREAL — Designed to stand apart.',
+    description: homePage.seoDescription,
+    ogImageUrl: resolveMediaUrl(homePage.ogImageMediaId, false),
+  });
 
   const orderedSections = [...homePage.sections].sort((a, b) => a.order - b.order);
 

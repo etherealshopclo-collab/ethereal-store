@@ -9,11 +9,13 @@ import { runRetentionEngine } from '../services/retention.js';
 import {
   buildSanitizedOwnerExport,
   createEncryptedBackup,
+  findMediaUsages,
   getStorageReport,
   restoreFromBackup,
 } from '../services/storage-backup.js';
 import { optimizeCloudinaryUrl, signCloudinaryParams } from '../services/cloudinary.js';
 import { deletePrivateObjectAllVersions, signAwsSigV4Headers } from '../services/b2-s3.js';
+import { validateNtfyClickUrl } from '../services/ntfy.js';
 import { computeTotpCode, generateBase32Secret, getRequiredBackupKey, verifyTotp } from '../services/utils.js';
 import type { Env, LocalObjectData, LocalObjectStore } from '../types.js';
 
@@ -968,5 +970,314 @@ describe('ETHEREAL Platform Regression Suite', () => {
     const badCallback = await req('/api/admin/auth/google/callback?code=abc&state=bad', { redirect: 'manual' });
     expect(badCallback.status).toBe(302);
     expect(badCallback.headers.get('location')).toContain('auth_error=');
+  });
+
+  it('supports Admin Console CRUD upgrade: product hard/archive/restore, CSV import fields, categories, reviews, coupons, subscribers, staff, shipping, backups, media metadata, isolated site/meta, audit search, and dev ntfy URL guard', async () => {
+    await env.DB.prepare(`UPDATE admin_sessions SET reauth_verified_at = ?`).bind(new Date().toISOString()).run();
+
+    // 1. Product archive/restore & hard delete (0 orders vs 409 when referenced)
+    const createProdRes = await req('/api/admin/products', {
+      method: 'POST',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Temp Audit Tee',
+        sku: 'ETH-AUDIT-01',
+        pricePaisa: 210000,
+        status: 'published',
+        variants: [{ size: 'M', sku: 'ETH-AUDIT-01-M', stock: 5 }],
+      }),
+    });
+    expect(createProdRes.status).toBe(201);
+    const { product: tempProd } = (await createProdRes.json()) as { product: { id: string } };
+
+    const archRes = await req(`/api/admin/products/${tempProd.id}`, { method: 'DELETE', token: ownerToken });
+    expect(archRes.status).toBe(200);
+    expect(((await archRes.json()) as { archived: boolean }).archived).toBe(true);
+
+    const restoreRes = await req(`/api/admin/products/${tempProd.id}/restore`, {
+      method: 'PATCH',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'draft' }),
+    });
+    expect(restoreRes.status).toBe(200);
+    expect(((await restoreRes.json()) as { status: string }).status).toBe('draft');
+
+    const hardDelRes = await req(`/api/admin/products/${tempProd.id}?mode=hard`, {
+      method: 'DELETE',
+      token: ownerToken,
+    });
+    expect(hardDelRes.status).toBe(200);
+    expect(((await hardDelRes.json()) as { deleted: boolean }).deleted).toBe(true);
+
+    // Referenced product ('prod-the-blade') must return 409 on non-forced hard delete
+    const blockedDelRes = await req(`/api/admin/products/prod-the-blade?mode=hard`, {
+      method: 'DELETE',
+      token: ownerToken,
+    });
+    expect(blockedDelRes.status).toBe(409);
+    const blockedBody = (await blockedDelRes.json()) as { orderRefCount: number; canForceAsOwner: boolean };
+    expect(blockedBody.orderRefCount).toBeGreaterThan(0);
+    expect(blockedBody.canForceAsOwner).toBe(true);
+
+    // 2. CSV import preview & commit preserve sale_price_pkr, tags, sizes_stock
+    const prevRes = await req('/api/admin/products/import-preview', {
+      method: 'POST',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rows: [
+          {
+            sku: 'ETH-CSV-99',
+            name: 'CSV Test Piece',
+            slug: 'csv-test-piece',
+            price_pkr: '2500',
+            sale_price_pkr: '1990',
+            tags: 'drop,limited',
+            sizes_stock: 'S:3|M:7',
+            status: 'draft',
+          },
+        ],
+      }),
+    });
+    expect(prevRes.status).toBe(200);
+    const prevJson = (await prevRes.json()) as { preview: Array<{ valid: boolean; salePricePkr: number; tags: string[]; sizesStock: string }> };
+    expect(prevJson.preview[0].valid).toBe(true);
+    expect(prevJson.preview[0].salePricePkr).toBe(1990);
+    expect(prevJson.preview[0].tags).toEqual(['drop', 'limited']);
+    expect(prevJson.preview[0].sizesStock).toBe('S:3|M:7');
+
+    const commitRes = await req('/api/admin/products/import-commit', {
+      method: 'POST',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rows: prevJson.preview }),
+    });
+    expect(commitRes.status).toBe(200);
+    const importedProd = await env.DB.prepare(`SELECT id, sale_price_paisa, tags_json FROM products WHERE sku = 'ETH-CSV-99'`).first<{ id: string; sale_price_paisa: number; tags_json: string }>();
+    expect(importedProd?.sale_price_paisa).toBe(199000);
+    expect(JSON.parse(importedProd!.tags_json)).toEqual(['drop', 'limited']);
+    await req(`/api/admin/products/${importedProd!.id}?mode=hard`, { method: 'DELETE', token: ownerToken });
+
+    // 3. Category POST / PATCH / DELETE
+    await req('/api/admin/settings/feature-flags', {
+      method: 'PUT',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ flags: { categoriesEnabled: true } }),
+    });
+    const catCreate = await req('/api/admin/categories', {
+      method: 'POST',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Archive Tees', slug: 'archive-tees', sortOrder: 2 }),
+    });
+    expect(catCreate.status).toBe(201);
+    const { id: categoryId } = (await catCreate.json()) as { id: string };
+    const catPatch = await req(`/api/admin/categories/${categoryId}`, {
+      method: 'PATCH',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Heavyweight Archive', isActive: true, sortOrder: 1 }),
+    });
+    expect(catPatch.status).toBe(200);
+    const catDel = await req(`/api/admin/categories/${categoryId}`, { method: 'DELETE', token: ownerToken });
+    expect(catDel.status).toBe(200);
+
+    // 4. Reviews GET / PATCH / DELETE
+    const revsRes = await req('/api/admin/reviews', { token: ownerToken });
+    expect(revsRes.status).toBe(200);
+    const revs = ((await revsRes.json()) as { reviews: Array<{ id: string }> }).reviews;
+    expect(revs.length).toBeGreaterThan(0);
+    const revPatch = await req(`/api/admin/reviews/${revs[0].id}`, {
+      method: 'PATCH',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reviewerName: 'Updated Name', rating: 5, comment: 'Updated comment', isApproved: true }),
+    });
+    expect(revPatch.status).toBe(200);
+    expect((await req(`/api/admin/reviews/${revs[0].id}`, { method: 'DELETE', token: ownerToken })).status).toBe(200);
+
+    // 5. Subscriber resubscribe & DELETE
+    await env.DB.prepare(
+      `INSERT INTO newsletter_subscribers (id, email, status, subscribed_at) VALUES ('sub-test-1', 'fan@ethereal.local', 'subscribed', ?)`
+    )
+      .bind(new Date().toISOString())
+      .run();
+    expect((await req('/api/admin/marketing/subscribers/sub-test-1/unsubscribe', { method: 'POST', token: ownerToken })).status).toBe(200);
+    expect((await req('/api/admin/marketing/subscribers/sub-test-1/resubscribe', { method: 'POST', token: ownerToken })).status).toBe(200);
+    expect((await req('/api/admin/marketing/subscribers/sub-test-1', { method: 'DELETE', token: ownerToken })).status).toBe(200);
+
+    // 6. Coupon full edit via PATCH
+    const cRes = await req('/api/admin/coupons', {
+      method: 'POST',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'EDITME10', discountType: 'percentage', discountValue: 10 }),
+    });
+    expect(cRes.status).toBe(201);
+    const couponId = ((await cRes.json()) as { id: string }).id;
+    const cPatch = await req(`/api/admin/coupons/${couponId}`, {
+      method: 'PATCH',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        code: 'EDITED200',
+        discountType: 'fixed',
+        discountValue: 20000,
+        minSpendPaisa: 150000,
+        maxUses: 50,
+        isActive: false,
+      }),
+    });
+    expect(cPatch.status).toBe(200);
+    expect((await req(`/api/admin/coupons/${couponId}`, { method: 'DELETE', token: ownerToken })).status).toBe(200);
+
+    // 7. Staff PATCH / DELETE + self-delete block
+    const ownerRow = await env.DB.prepare(`SELECT id FROM admin_users WHERE role = 'Owner' LIMIT 1`).first<{ id: string }>();
+    expect((await req(`/api/admin/security/staff/${ownerRow!.id}`, { method: 'DELETE', token: ownerToken })).status).toBe(400);
+    const staffRow = await env.DB.prepare(`SELECT id FROM admin_users WHERE email = 'orders@ethereal.local'`).first<{ id: string }>();
+    expect(
+      (
+        await req(`/api/admin/security/staff/${staffRow!.id}`, {
+          method: 'PATCH',
+          token: ownerToken,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ displayName: 'Orders Lead', role: 'Admin', isActive: false }),
+        })
+      ).status
+    ).toBe(200);
+    expect((await req(`/api/admin/security/staff/${staffRow!.id}`, { method: 'DELETE', token: ownerToken })).status).toBe(200);
+
+    // 8. Shipping zone DELETE + block deleting last active zone
+    const zonesRes = await req('/api/admin/settings', { token: ownerToken });
+    const zones = ((await zonesRes.json()) as { shippingZones: Array<{ id: string }> }).shippingZones;
+    expect(zones.length).toBeGreaterThanOrEqual(2);
+    expect((await req(`/api/admin/settings/shipping/${zones[0].id}`, { method: 'DELETE', token: ownerToken })).status).toBe(200);
+    for (let i = 1; i < zones.length - 1; i++) {
+      await req(`/api/admin/settings/shipping/${zones[i].id}`, { method: 'DELETE', token: ownerToken });
+    }
+    expect(
+      (await req(`/api/admin/settings/shipping/${zones[zones.length - 1].id}`, { method: 'DELETE', token: ownerToken })).status
+    ).toBe(400);
+
+    // 9. Backup DELETE
+    const tempBkp = await createEncryptedBackup(env, { backupType: 'manual', createdBy: 'delete-test' });
+    expect((await req(`/api/admin/backups/${tempBkp.id}`, { method: 'DELETE', token: ownerToken })).status).toBe(200);
+    expect(await env.DB.prepare(`SELECT id FROM backup_runs WHERE id = ?`).bind(tempBkp.id).first()).toBeNull();
+
+    // 10. Media metadata PATCH + findMediaUsages catches hero URL fields & archived versions
+    const mediaRow = await env.DB.prepare(`SELECT id FROM media_assets WHERE storage_key NOT LIKE 'proofs/%' LIMIT 1`).first<{ id: string }>();
+    if (mediaRow) {
+      const mPatch = await req(`/api/admin/media/${mediaRow.id}`, {
+        method: 'PATCH',
+        token: ownerToken,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ altText: 'Updated Alt', focalPoint: 'center top', objectFit: 'contain' }),
+      });
+      expect(mPatch.status).toBe(200);
+    }
+    const heroAssetId = 'media-hero-url-test';
+    const heroUrl = 'https://res.cloudinary.com/cslaqsdf/image/upload/v1/ethereal/hero-slice-test.png';
+    await env.DB.prepare(
+      `INSERT INTO media_assets (id, r2_key, storage_key, storage_provider, url, mime_type, size_bytes, width, height, sha256, alt_text, focal_point, object_fit, created_at)
+       VALUES (?, 'hero-slice-test.png', 'hero-slice-test.png', 'cloudinary', ?, 'image/png', 100, 10, 10, 'hero-sha', 'Hero', 'center center', 'cover', ?)`
+    )
+      .bind(heroAssetId, heroUrl, new Date().toISOString())
+      .run();
+    const archVerJson = JSON.stringify({
+      pages: [
+        {
+          id: 'page-home',
+          title: 'Home',
+          sections: [{ id: 'sec-hero', type: 'hero', heroLogoImageUrl: heroUrl }],
+        },
+      ],
+    });
+    await env.DB.prepare(
+      `INSERT INTO site_versions (id, version_number, status, bundle_json, note, created_at, created_by)
+       VALUES ('ver-arch-usage', 999, 'archived', ?, 'archived test', ?, 'test')`
+    )
+      .bind(archVerJson, new Date().toISOString())
+      .run();
+    const usages = await findMediaUsages(env, heroAssetId);
+    expect(usages.length).toBeGreaterThan(0);
+
+    // 11. PATCH /admin/site/meta must NOT publish unrelated Visual Builder drafts
+    const bRes = await req('/api/admin/site/bundle', { token: ownerToken });
+    const bData = (await bRes.json()) as {
+      draft: { content: Record<string, string>; storeMeta: Record<string, string> };
+    };
+    bData.draft.content['home.heroSubtitle'] = 'UNPUBLISHED BUILDER EDIT';
+    await req('/api/admin/site/draft', {
+      method: 'PUT',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bundle: bData.draft }),
+    });
+    const metaPatch = await req('/api/admin/site/meta', {
+      method: 'PATCH',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ storeMeta: { instagramHandle: '@ethereal.livecheck' } }),
+    });
+    expect(metaPatch.status).toBe(200);
+    const liveBoot = (await (await req('/api/storefront/bootstrap')).json()) as {
+      bundle: { content: Record<string, string>; storeMeta: { instagramHandle: string } };
+    };
+    expect(liveBoot.bundle.storeMeta.instagramHandle).toBe('@ethereal.livecheck');
+    expect(liveBoot.bundle.content['home.heroSubtitle']).not.toBe('UNPUBLISHED BUILDER EDIT');
+
+    // 12. Audit log search uses real columns (target_type, target_id)
+    const auditRes = await req('/api/admin/security/audit-logs?q=product&page=1&pageSize=10', { token: ownerToken });
+    expect(auditRes.status).toBe(200);
+    const auditJson = (await auditRes.json()) as { logs: unknown[]; total: number; actions: string[] };
+    expect(auditJson.total).toBeGreaterThan(0);
+    expect(Array.isArray(auditJson.actions)).toBe(true);
+
+    // 13. Owner order DELETE cleans up proof, restores stock, and rolls back aggregates
+    const proofFd = new FormData();
+    proofFd.append('file', new Blob([TINY_PNG_BYTES], { type: 'image/png' }), 'del-proof.png');
+    const proofUp = (await (await req('/api/storefront/payment-proof', { method: 'POST', body: proofFd })).json()) as {
+      mediaAssetId: string;
+    };
+    const stockBefore = (
+      await env.DB.prepare(`SELECT stock FROM product_variants WHERE id = ?`).bind(bladeVariantId).first<{ stock: number }>()
+    )!.stock;
+    const ordDelCreate = await req('/api/storefront/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 'idem-owner-del-01',
+        firstName: 'Delete',
+        lastName: 'Test',
+        phone: '03005556666',
+        addressLine1: 'Test St',
+        city: 'Karachi',
+        province: 'Sindh',
+        country: 'Pakistan',
+        paymentMethod: 'JazzCash',
+        transactionReference: 'DEL-TX-1',
+        paymentProofMediaId: proofUp.mediaAssetId,
+        acceptedNoReturnsPolicy: true,
+        items: [{ productId: 'prod-the-blade', variantId: bladeVariantId, quantity: 1 }],
+      }),
+    });
+    expect(ordDelCreate.status).toBe(201);
+    const { order: delOrd } = (await ordDelCreate.json()) as { order: { id: string } };
+    const ordDelRes = await req(`/api/admin/orders/${delOrd.id}`, { method: 'DELETE', token: ownerToken });
+    expect(ordDelRes.status).toBe(200);
+    const stockAfter = (
+      await env.DB.prepare(`SELECT stock FROM product_variants WHERE id = ?`).bind(bladeVariantId).first<{ stock: number }>()
+    )!.stock;
+    expect(stockAfter).toBe(stockBefore);
+    expect(await env.DB.prepare(`SELECT id FROM media_assets WHERE id = ?`).bind(proofUp.mediaAssetId).first()).toBeNull();
+
+    // 14. validateNtfyClickUrl only permits http://localhost when allowLoopbackHttp = true
+    expect(validateNtfyClickUrl('http://localhost:3000')).toBeNull();
+    expect(validateNtfyClickUrl('http://localhost:3000', true)).toBe('http://localhost:3000/');
+    expect(validateNtfyClickUrl('http://evil.example.com', true)).toBeNull();
+    expect(validateNtfyClickUrl('https://ethereal-admin.pages.dev')).toBe('https://ethereal-admin.pages.dev/');
   });
 });

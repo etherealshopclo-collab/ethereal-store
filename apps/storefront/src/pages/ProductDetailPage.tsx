@@ -32,13 +32,25 @@ export function ProductDetailPage() {
       `${product.name} — 240 GSM oversized gothic streetwear from ETHEREAL Karachi.`;
     document.title = title;
 
-    const setMeta = (selector: string, content: string) => {
-      const el = document.querySelector(selector);
-      if (el) el.setAttribute('content', content);
+    const setMeta = (selector: string, attrs: Record<string, string>, content: string | null | undefined) => {
+      const existing = document.querySelector<HTMLMetaElement>(selector);
+      const val = (content || '').trim();
+      if (!val) {
+        if (existing) existing.remove();
+        return;
+      }
+      const el = existing ?? document.createElement('meta');
+      if (!existing) {
+        Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, v));
+        document.head.appendChild(el);
+      }
+      el.setAttribute('content', val);
     };
-    setMeta('meta[name="description"]', description);
-    setMeta('meta[property="og:title"]', title);
-    setMeta('meta[property="og:description"]', description);
+    const ogImage = product.images[0]?.url || resolveMediaUrl(pdpPage.ogImageMediaId, false) || null;
+    setMeta('meta[name="description"]', { name: 'description' }, description);
+    setMeta('meta[property="og:title"]', { property: 'og:title' }, title);
+    setMeta('meta[property="og:description"]', { property: 'og:description' }, description);
+    setMeta('meta[property="og:image"]', { property: 'og:image' }, ogImage);
 
     const firstAvailable =
       product.variants.find((v) => v.isActive && v.stock > 0) ?? product.variants[0];
