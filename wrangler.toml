@@ -23,7 +23,7 @@ RETENTION_DAYS = "30"
 BACKUP_RETENTION_DAYS = "7"
 # Update with exact Storefront and Admin origins after Pages deployment (no trailing slashes):
 # Example: "https://ethereal-storefront.pages.dev,https://ethereal-admin.pages.dev"
-ALLOWED_ORIGINS = "https://ethereal-storefront.pages.dev,https://ethereal-admin.pages.dev"
+ALLOWED_ORIGINS = "https://ethereal-store.pages.dev,https://ethereal-admin.pages.dev"
 ADMIN_APP_URL = "https://ethereal-admin.pages.dev"
 CLOUDINARY_CLOUD_NAME = "cslaqsdf"
 B2_BUCKET_NAME = "ethereal-backups-prod"
