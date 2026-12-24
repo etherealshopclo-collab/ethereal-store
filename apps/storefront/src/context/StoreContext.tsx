@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -43,6 +44,11 @@ export interface StoreCategory {
   sort_order?: number;
 }
 
+export interface AddToCartResult {
+  ok: boolean;
+  reason?: 'sold_out' | 'limit_reached' | 'unavailable';
+}
+
 interface StoreContextValue {
   bundle: SiteBundle;
   products: Product[];
@@ -55,7 +61,7 @@ interface StoreContextValue {
   cartCount: number;
   cartSubtotalPaisa: number;
   refreshStore: () => Promise<void>;
-  addToCart: (product: Product, variantId: string, quantity?: number) => void;
+  addToCart: (product: Product, variantId: string, quantity?: number) => AddToCartResult;
   updateCartQty: (variantId: string, delta: number) => void;
   removeFromCart: (variantId: string) => void;
   clearCart: () => void;
@@ -143,10 +149,18 @@ function readStoreCache(): StoreCachePayload | null {
     if (!parsed || !parsed.bundle || !Array.isArray(parsed.bundle.pages) || !Array.isArray(parsed.products)) {
       return null;
     }
+    const cachedLimits =
+      parsed.orderLimits && typeof parsed.orderLimits === 'object'
+        ? {
+            ...toPublicOrderLimits(DEFAULT_ORDER_LIMITS),
+            ...parsed.orderLimits,
+          }
+        : undefined;
     return {
       bundle: parsed.bundle,
       products: parsed.products,
       categories: Array.isArray(parsed.categories) ? parsed.categories : [],
+      orderLimits: cachedLimits,
       cachedAt: typeof parsed.cachedAt === 'number' ? parsed.cachedAt : 0,
     };
   } catch {
@@ -154,12 +168,18 @@ function readStoreCache(): StoreCachePayload | null {
   }
 }
 
-function writeStoreCache(bundle: SiteBundle, products: Product[], categories: StoreCategory[]): void {
+function writeStoreCache(
+  bundle: SiteBundle,
+  products: Product[],
+  categories: StoreCategory[],
+  orderLimits?: PublicOrderLimits
+): void {
   try {
     const payload: StoreCachePayload = {
       bundle,
       products,
       categories,
+      orderLimits,
       cachedAt: Date.now(),
     };
     localStorage.setItem(STORE_CACHE_KEY, JSON.stringify(payload));
@@ -212,6 +232,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   });
 
+  const cartRef = useRef<StoredCartItem[]>(cart);
+  cartRef.current = cart;
+
   useEffect(() => {
     try {
       localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
@@ -247,16 +270,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (Array.isArray(data.products)) setProducts(data.products);
       const nextCategories = Array.isArray(data.categories) ? data.categories : [];
       setCategories(nextCategories);
+      let nextLimits: PublicOrderLimits | undefined;
       if (data.orderLimits && typeof data.orderLimits === 'object') {
-        const nextLimits = {
+        nextLimits = {
           ...toPublicOrderLimits(DEFAULT_ORDER_LIMITS),
           ...data.orderLimits,
         };
         setOrderLimits(nextLimits);
-        setCart((prev) => sanitizeStoredCart(prev, nextLimits));
+        setCart((prev) => sanitizeStoredCart(prev, nextLimits!));
       }
       if (!isPreviewMode && data.bundle && Array.isArray(data.products)) {
-        writeStoreCache(data.bundle, data.products, nextCategories);
+        writeStoreCache(data.bundle, data.products, nextCategories, nextLimits);
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -301,9 +325,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [bundle.theme]);
 
   const addToCart = useCallback(
-    (product: Product, variantId: string, quantity = 1) => {
-      const variant = product.variants.find((v) => v.id === variantId) ?? product.variants[0];
-      if (!variant || variant.stock <= 0) return;
+    (product: Product, variantId: string, quantity = 1): AddToCartResult => {
+      const variant = product.variants.find((v) => v.id === variantId);
+      if (!variant || !variant.isActive) {
+        return { ok: false, reason: 'unavailable' };
+      }
+      if (variant.stock <= 0) {
+        return { ok: false, reason: 'sold_out' };
+      }
       const unitPrice =
         product.salePricePaisa !== null && product.salePricePaisa < product.pricePaisa
           ? product.salePricePaisa
@@ -312,38 +341,43 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const addQty = Math.max(1, Math.floor(Number.isFinite(quantity) ? quantity : 1));
       const variantCap = Math.min(variant.stock, orderLimits.maxQtyPerVariant);
 
-      setCart((prev) => {
-        const existing = prev.find((item) => item.variantId === variant.id);
-        const currentTotal = prev.reduce((sum, item) => sum + item.quantity, 0);
-        const otherTotal = currentTotal - (existing?.quantity ?? 0);
-        const maxForThisVariant = Math.max(
-          0,
-          Math.min(variantCap, orderLimits.maxTotalUnitsPerOrder - otherTotal)
-        );
-        if (maxForThisVariant <= 0) return prev;
-        const nextQty = Math.min(maxForThisVariant, (existing?.quantity ?? 0) + addQty);
-        if (existing) {
-          return prev.map((item) =>
+      const prev = cartRef.current;
+      const existing = prev.find((item) => item.variantId === variant.id);
+      const currentTotal = prev.reduce((sum, item) => sum + item.quantity, 0);
+      const otherTotal = currentTotal - (existing?.quantity ?? 0);
+      const maxForThisVariant = Math.max(
+        0,
+        Math.min(variantCap, orderLimits.maxTotalUnitsPerOrder - otherTotal)
+      );
+      if (maxForThisVariant <= 0 || (existing && existing.quantity >= maxForThisVariant)) {
+        return { ok: false, reason: 'limit_reached' };
+      }
+
+      const nextQty = Math.min(maxForThisVariant, (existing?.quantity ?? 0) + addQty);
+      const nextCart = existing
+        ? prev.map((item) =>
             item.variantId === variant.id
               ? { ...item, quantity: nextQty, unitPricePaisa: unitPrice, imageUrl: primaryImage }
               : item
-          );
-        }
-        return [
-          ...prev,
-          {
-            productId: product.id,
-            variantId: variant.id,
-            size: variant.size,
-            color: variant.color,
-            name: product.name,
-            slug: product.slug,
-            unitPricePaisa: unitPrice,
-            imageUrl: primaryImage,
-            quantity: nextQty,
-          },
-        ];
-      });
+          )
+        : [
+            ...prev,
+            {
+              productId: product.id,
+              variantId: variant.id,
+              size: variant.size,
+              color: variant.color,
+              name: product.name,
+              slug: product.slug,
+              unitPricePaisa: unitPrice,
+              imageUrl: primaryImage,
+              quantity: nextQty,
+            },
+          ];
+
+      cartRef.current = nextCart;
+      setCart(nextCart);
+      return { ok: true };
     },
     [orderLimits.maxQtyPerVariant, orderLimits.maxTotalUnitsPerOrder]
   );

@@ -49,6 +49,8 @@ describe('@ethereal/shared validation helpers', () => {
     expect(validateStreetAddress('House 12 <b>Block 4</b>').ok).toBe(false);
 
     expect(validateCity('Lahore').ok).toBe(true);
+    expect(validateCity('Karachi, Sindh').ok).toBe(true);
+    expect(validateCity('North Nazimabad, Karachi').ok).toBe(true);
     expect(validateCity('test').ok).toBe(false);
     expect(validateCity('12345').ok).toBe(false);
 
@@ -69,6 +71,8 @@ describe('@ethereal/shared validation helpers', () => {
     expect(validateEmail('bad@@domain..com', true).ok).toBe(false);
 
     expect(validateTransactionRef('TXN-98421023').ok).toBe(true);
+    expect(validateTransactionRef('TXN#1234').ok).toBe(true);
+    expect(validateTransactionRef('TID:98765').ok).toBe(true);
     expect(validateTransactionRef('ab').ok).toBe(false);
     expect(validateTransactionRef('<img src=x>').ok).toBe(false);
   });
@@ -110,8 +114,14 @@ describe('@ethereal/shared validation helpers', () => {
     ];
     expect(matchShippingZoneForCity(zones, 'Karachi')?.id).toBe('zone-karachi');
     expect(matchShippingZoneForCity(zones, ' karachi ')?.id).toBe('zone-karachi');
+    expect(matchShippingZoneForCity(zones, 'Karachi, Sindh')?.id).toBe('zone-karachi');
+    expect(matchShippingZoneForCity(zones, 'DHA Karachi')?.id).toBe('zone-karachi');
+    expect(matchShippingZoneForCity(zones, 'Karachi South')?.id).toBe('zone-karachi');
+    expect(matchShippingZoneForCity(zones, 'North Nazimabad, Karachi')?.id).toBe('zone-karachi');
     expect(matchShippingZoneForCity(zones, 'not karachi')?.id).toBe('zone-nationwide');
+    expect(matchShippingZoneForCity(zones, 'outside karachi')?.id).toBe('zone-nationwide');
     expect(matchShippingZoneForCity(zones, 'Lahore Karachi')?.id).toBe('zone-nationwide');
+    expect(matchShippingZoneForCity(zones, 'Islamabad, Karachi')?.id).toBe('zone-nationwide');
     expect(matchShippingZoneForCity(zones, 'Lahore')?.id).toBe('zone-nationwide');
   });
 

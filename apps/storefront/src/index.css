@@ -6,6 +6,11 @@
 }
 
 @layer base {
+  :root,
+  html {
+    color-scheme: dark;
+  }
+
   html,
   body {
     background-color: var(--eth-bg-primary, #050505);

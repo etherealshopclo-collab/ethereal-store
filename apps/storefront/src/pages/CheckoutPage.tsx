@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { AlertCircle, CheckCircle2, Lock, Upload } from 'lucide-react';
+import { AlertCircle, Check, CheckCircle2, Lock, Upload } from 'lucide-react';
 import {
   calculateOrderTotals,
   formatPKR,
@@ -20,13 +20,68 @@ import {
 import { API_BASE, useStore } from '../context/StoreContext';
 import { MediaImage } from '../components/MediaImage';
 
+interface TurnstileApi {
+  render: (
+    container: HTMLElement,
+    options: {
+      sitekey: string;
+      theme?: 'light' | 'dark' | 'auto';
+      callback?: (token: string) => void;
+      'expired-callback'?: () => void;
+      'error-callback'?: () => void;
+    }
+  ) => string;
+  reset: (widgetId?: string) => void;
+  remove: (widgetId?: string) => void;
+}
+
+declare global {
+  interface Window {
+    turnstile?: TurnstileApi;
+  }
+}
+
+const NETWORK_ERROR_MESSAGE =
+  'Unable to reach the store server right now. Please check your internet connection and try again.';
+
+async function parseJsonResponse<T>(res: Response): Promise<T | null> {
+  try {
+    const raw = await res.text();
+    if (!raw || !raw.trim()) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function toFriendlyNetworkError(err: unknown, fallback: string): string {
+  if (err instanceof DOMException && err.name === 'AbortError') {
+    return NETWORK_ERROR_MESSAGE;
+  }
+  if (err instanceof TypeError) {
+    return NETWORK_ERROR_MESSAGE;
+  }
+  const msg = err instanceof Error ? err.message : '';
+  if (/failed to fetch|networkerror|load failed|abort/i.test(msg)) {
+    return NETWORK_ERROR_MESSAGE;
+  }
+  return msg || fallback;
+}
+
 export function CheckoutPage() {
   const navigate = useNavigate();
   const { bundle, cart, cartCount, cartSubtotalPaisa, orderLimits, clearCart, t } = useStore();
 
   const [idempotencyKey] = useState(() => crypto.randomUUID());
   const formStartedAtRef = useRef<number>(Date.now());
-  const [website, setWebsite] = useState(''); // Honeypot trap for bots
+  const topErrorRef = useRef<HTMLDivElement | null>(null);
+  const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
+  const turnstileWidgetIdRef = useRef<string | null>(null);
+
+  // Non-autofilled honeypot field (never labeled "Website" to avoid browser autofill traps)
+  const [hpContact] = useState('');
+  const [turnstileToken, setTurnstileToken] = useState('');
+
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [phone, setPhone] = useState('');
@@ -63,6 +118,10 @@ export function CheckoutPage() {
   const [acceptedPolicy, setAcceptedPolicy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+
+  const turnstileSiteKey = orderLimits.turnstileSiteKey?.trim() || '';
+  const turnstileActive = Boolean(orderLimits.turnstileEnabled && turnstileSiteKey);
 
   useEffect(() => {
     document.title = 'Guest Checkout — ETHEREAL';
@@ -73,6 +132,118 @@ export function CheckoutPage() {
       setPaymentMethod(enabledMethods[0].method);
     }
   }, [enabledMethods, paymentMethod]);
+
+  useEffect(() => {
+    if (submitError && topErrorRef.current) {
+      topErrorRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [submitError]);
+
+  // Dynamically load & render Cloudflare Turnstile only when enabled with a site key
+  useEffect(() => {
+    if (!turnstileActive) {
+      setTurnstileToken('');
+      return;
+    }
+
+    let cancelled = false;
+    const renderWidget = () => {
+      if (cancelled || !turnstileContainerRef.current || !window.turnstile) return;
+      if (turnstileWidgetIdRef.current) {
+        try {
+          window.turnstile.remove(turnstileWidgetIdRef.current);
+        } catch {
+          // Ignore cleanup errors
+        }
+        turnstileWidgetIdRef.current = null;
+      }
+      turnstileWidgetIdRef.current = window.turnstile.render(turnstileContainerRef.current, {
+        sitekey: turnstileSiteKey,
+        theme: 'dark',
+        callback: (token: string) => {
+          if (!cancelled) {
+            setTurnstileToken(token);
+            setFieldErrors((prev) => {
+              if (!prev.turnstile) return prev;
+              const next = { ...prev };
+              delete next.turnstile;
+              return next;
+            });
+          }
+        },
+        'expired-callback': () => {
+          if (!cancelled) setTurnstileToken('');
+        },
+        'error-callback': () => {
+          if (!cancelled) setTurnstileToken('');
+        },
+      });
+    };
+
+    if (window.turnstile) {
+      renderWidget();
+    } else {
+      const scriptId = 'cf-turnstile-script';
+      let script = document.getElementById(scriptId) as HTMLScriptElement | null;
+      const onLoad = () => renderWidget();
+      if (!script) {
+        script = document.createElement('script');
+        script.id = scriptId;
+        script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+        script.async = true;
+        script.defer = true;
+        script.addEventListener('load', onLoad);
+        document.head.appendChild(script);
+      } else {
+        script.addEventListener('load', onLoad);
+      }
+      return () => {
+        cancelled = true;
+        script?.removeEventListener('load', onLoad);
+        if (turnstileWidgetIdRef.current && window.turnstile) {
+          try {
+            window.turnstile.remove(turnstileWidgetIdRef.current);
+          } catch {
+            // Ignore cleanup errors
+          }
+          turnstileWidgetIdRef.current = null;
+        }
+      };
+    }
+
+    return () => {
+      cancelled = true;
+      if (turnstileWidgetIdRef.current && window.turnstile) {
+        try {
+          window.turnstile.remove(turnstileWidgetIdRef.current);
+        } catch {
+          // Ignore cleanup errors
+        }
+        turnstileWidgetIdRef.current = null;
+      }
+    };
+  }, [turnstileActive, turnstileSiteKey]);
+
+  const clearFieldError = (field: string) => {
+    setFieldErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
+
+  const resetTurnstileWidget = () => {
+    if (!turnstileActive) return;
+    setTurnstileToken('');
+    if (turnstileWidgetIdRef.current && window.turnstile) {
+      try {
+        window.turnstile.reset(turnstileWidgetIdRef.current);
+      } catch {
+        // Ignore reset errors
+      }
+    }
+  };
 
   const matchedZone = useMemo(
     () => matchShippingZoneForCity(bundle.shippingZones, city),
@@ -113,7 +284,7 @@ export function CheckoutPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code, subtotalPaisa: cartSubtotalPaisa }),
       });
-      const data = (await res.json()) as {
+      const data = await parseJsonResponse<{
         valid?: boolean;
         error?: string;
         coupon?: {
@@ -122,16 +293,16 @@ export function CheckoutPage() {
           discountValue: number;
           minSpendPaisa: number;
         };
-      };
-      if (!res.ok || !data.valid || !data.coupon) {
+      }>(res);
+      if (!res.ok || !data?.valid || !data.coupon) {
         setAppliedCoupon(null);
-        setCouponFeedback(data.error || 'Coupon is invalid or expired.');
+        setCouponFeedback(data?.error || 'Coupon is invalid or expired.');
         return;
       }
       setAppliedCoupon(data.coupon);
       setCouponFeedback(`Coupon ${data.coupon.code} applied.`);
-    } catch {
-      setCouponFeedback('Could not validate coupon right now.');
+    } catch (err) {
+      setCouponFeedback(toFriendlyNetworkError(err, 'Could not validate coupon right now.'));
     }
   };
 
@@ -140,6 +311,7 @@ export function CheckoutPage() {
     if (!file) return;
     setUploadingProof(true);
     setSubmitError(null);
+    clearFieldError('proof');
     try {
       const formData = new FormData();
       formData.append('file', file);
@@ -147,16 +319,16 @@ export function CheckoutPage() {
         method: 'POST',
         body: formData,
       });
-      const data = (await res.json()) as { mediaAssetId?: string; error?: string };
-      if (!res.ok || !data.mediaAssetId) {
-        throw new Error(data.error || 'Upload failed');
+      const data = await parseJsonResponse<{ mediaAssetId?: string; error?: string }>(res);
+      if (!res.ok || !data?.mediaAssetId) {
+        throw new Error(data?.error || 'Upload failed. Please try a PNG, JPG, or WebP screenshot.');
       }
       setProofMediaId(data.mediaAssetId);
       setProofFilename(file.name);
     } catch (err) {
-      setSubmitError(
-        err instanceof Error ? err.message : 'Unable to upload payment screenshot.'
-      );
+      const msg = toFriendlyNetworkError(err, 'Unable to upload payment screenshot.');
+      setFieldErrors((prev) => ({ ...prev, proof: msg }));
+      setSubmitError(msg);
     } finally {
       setUploadingProof(false);
     }
@@ -167,6 +339,8 @@ export function CheckoutPage() {
     if (submitting) return;
     setSubmitError(null);
 
+    const nextErrors: Record<string, string> = {};
+
     if (cart.length === 0) {
       setSubmitError('Your cart is empty.');
       return;
@@ -175,66 +349,64 @@ export function CheckoutPage() {
       setSubmitError(`Maximum ${orderLimits.maxTotalUnitsPerOrder} pieces allowed per order.`);
       return;
     }
+
     const firstCheck = validatePersonName(firstName, 'First name');
-    if (!firstCheck.ok) {
-      setSubmitError(firstCheck.error || 'Please enter a valid first name.');
-      return;
-    }
+    if (!firstCheck.ok) nextErrors.firstName = firstCheck.error || 'Please enter a valid first name.';
+
     const lastCheck = validatePersonName(lastName, 'Last name');
-    if (!lastCheck.ok) {
-      setSubmitError(lastCheck.error || 'Please enter a valid last name.');
-      return;
-    }
+    if (!lastCheck.ok) nextErrors.lastName = lastCheck.error || 'Please enter a valid last name.';
+
     const phoneCheck = validatePakistaniPhone(phone);
     if (!phoneCheck.ok) {
-      setSubmitError(phoneCheck.error || 'Please enter a valid Pakistani mobile number.');
-      return;
+      nextErrors.phone = phoneCheck.error || 'Please enter a valid Pakistani mobile number.';
     }
+
     const emailCheck = validateEmail(email, false);
-    if (!emailCheck.ok) {
-      setSubmitError(emailCheck.error || 'Please enter a valid email address.');
-      return;
-    }
+    if (!emailCheck.ok) nextErrors.email = emailCheck.error || 'Please enter a valid email address.';
+
     const addrCheck = validateStreetAddress(addressLine1);
     if (!addrCheck.ok) {
-      setSubmitError(addrCheck.error || 'Please enter a complete street address.');
-      return;
+      nextErrors.addressLine1 = addrCheck.error || 'Please enter a complete street address.';
     }
+
     const cityCheck = validateCity(city);
-    if (!cityCheck.ok) {
-      setSubmitError(cityCheck.error || 'Please enter a valid city.');
-      return;
-    }
+    if (!cityCheck.ok) nextErrors.city = cityCheck.error || 'Please enter a valid city.';
+
     const normalizedProv = normalizePakistanProvince(province);
     if (!normalizedProv) {
-      setSubmitError('Please select a valid Pakistani province or territory.');
-      return;
+      nextErrors.province = 'Please select a valid Pakistani province or territory.';
     }
+
     const postalCheck = validatePostalCode(postalCode);
-    if (!postalCheck.ok) {
-      setSubmitError(postalCheck.error || 'Postal code must be 5 digits.');
-      return;
-    }
+    if (!postalCheck.ok) nextErrors.postalCode = postalCheck.error || 'Postal code must be 5 digits.';
+
     const txCheck = validateTransactionRef(transactionReference);
-    if (!txCheck.ok) {
-      setSubmitError(txCheck.error || 'Invalid transaction reference.');
-      return;
-    }
-    if (!bundle.featureFlags.returnsWorkflowEnabled && !acceptedPolicy) {
-      setSubmitError('Please acknowledge the No Returns & Exchange Policy before placing your order.');
-      return;
-    }
+    if (!txCheck.ok) nextErrors.transactionReference = txCheck.error || 'Invalid transaction reference.';
+
     if (paymentMethod === 'COD' && codExceeded) {
-      setSubmitError(
-        `Cash on Delivery is available up to ${formatPKR(orderLimits.maxCodOrderPaisa)}. Please choose an online payment method.`
-      );
-      return;
+      nextErrors.paymentMethod = `Cash on Delivery is available up to ${formatPKR(orderLimits.maxCodOrderPaisa)}. Please choose an online payment method.`;
     }
     if (selectedMethodConfig?.requiresProof && !proofMediaId) {
-      setSubmitError('Please upload your payment screenshot before placing this order.');
+      nextErrors.proof = 'Please upload your payment screenshot before placing this order.';
+    }
+
+    if (!bundle.featureFlags.returnsWorkflowEnabled && !acceptedPolicy) {
+      nextErrors.acceptedPolicy =
+        'Please acknowledge the No Returns & Exchange Policy before placing your order.';
+    }
+
+    if (turnstileActive && !turnstileToken) {
+      nextErrors.turnstile = 'Please complete the human verification check before placing your order.';
+    }
+
+    const errorMessages = Object.values(nextErrors);
+    if (errorMessages.length > 0) {
+      setFieldErrors(nextErrors);
+      setSubmitError(errorMessages[0]);
       return;
     }
 
+    setFieldErrors({});
     setSubmitting(true);
     try {
       const res = await fetch(`${API_BASE}/storefront/checkout`, {
@@ -244,8 +416,9 @@ export function CheckoutPage() {
         },
         body: JSON.stringify({
           idempotencyKey,
-          website,
+          hpContact,
           formStartedAt: formStartedAtRef.current,
+          turnstileToken: turnstileActive ? turnstileToken : undefined,
           firstName: firstCheck.normalized,
           lastName: lastCheck.normalized,
           phone: phoneCheck.normalized,
@@ -270,9 +443,15 @@ export function CheckoutPage() {
         }),
       });
 
-      const data = (await res.json()) as { order?: OrderRecord; error?: string };
-      if (!res.ok || !data.order) {
-        throw new Error(data.error || 'Checkout could not be completed. Stock was not deducted.');
+      const data = await parseJsonResponse<{ order?: OrderRecord; error?: string }>(res);
+      if (!res.ok || !data?.order) {
+        resetTurnstileWidget();
+        throw new Error(
+          data?.error ||
+            (!res.ok && res.status >= 500
+              ? NETWORK_ERROR_MESSAGE
+              : 'Checkout could not be completed. Stock was not deducted.')
+        );
       }
 
       clearCart();
@@ -280,11 +459,9 @@ export function CheckoutPage() {
         state: { order: data.order },
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
+      resetTurnstileWidget();
       setSubmitError(
-        /failed to fetch|networkerror/i.test(msg)
-          ? 'Unable to reach the order server right now. Please check your connection and try again.'
-          : msg || 'Unable to submit order right now. Please try again.'
+        toFriendlyNetworkError(err, 'Unable to submit order right now. Please try again.')
       );
     } finally {
       setSubmitting(false);
@@ -293,7 +470,7 @@ export function CheckoutPage() {
 
   if (cart.length === 0) {
     return (
-      <div className="max-w-[1280px] mx-auto px-4 sm:px-8 py-20 text-center space-y-4">
+      <div className="relative z-10 max-w-[1280px] mx-auto px-4 sm:px-8 py-20 text-center space-y-4">
         <h1 style={{ fontFamily: bundle.theme.fontHeading }} className="text-3xl text-white">
           Your Bag is Empty
         </h1>
@@ -308,8 +485,16 @@ export function CheckoutPage() {
     );
   }
 
+  const inputClass = (field: string) =>
+    `w-full h-11 px-3 bg-[#050505] border text-sm text-white placeholder:text-[#52525B] focus:outline-none focus:border-white ${
+      fieldErrors[field] ? 'border-[#EF4444]' : 'border-[#27272A]'
+    }`;
+
   return (
-    <div style={{ maxWidth: `${bundle.theme.contentMaxWidthPx}px` }} className="mx-auto px-4 sm:px-8 py-10 space-y-6">
+    <div
+      style={{ maxWidth: `${bundle.theme.contentMaxWidthPx}px` }}
+      className="relative z-10 mx-auto px-4 sm:px-8 py-10 space-y-6"
+    >
       <nav aria-label="Breadcrumb" className="text-xs sm:text-sm text-[#A1A1AA]">
         <Link to="/" className="hover:text-white">Home</Link>
         <span className="mx-2">/</span>
@@ -327,23 +512,33 @@ export function CheckoutPage() {
         </p>
       </div>
 
-      <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        {/* Hidden honeypot field to block automated spam bots */}
+      <form onSubmit={handleSubmit} noValidate className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        {/* Non-autofilled honeypot field to block automated spam bots */}
         <div className="sr-only" aria-hidden="true">
-          <label htmlFor="chk-website">Website</label>
           <input
-            id="chk-website"
+            id="eth_hp_contact"
             type="text"
-            name="website"
+            name="eth_hp_contact"
             tabIndex={-1}
-            autoComplete="off"
-            value={website}
-            onChange={(e) => setWebsite(e.target.value)}
+            autoComplete="new-password"
+            readOnly
+            value={hpContact}
           />
         </div>
 
         {/* Left Checkout Form */}
         <div className="lg:col-span-7 space-y-6">
+          {submitError && (
+            <div
+              ref={topErrorRef}
+              role="alert"
+              className="border border-[#EF4444]/60 bg-[#EF4444]/10 p-4 flex items-start gap-2.5 text-sm text-[#FCA5A5]"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{submitError}</span>
+            </div>
+          )}
+
           <div className="border border-[#27272A] bg-[#0B0B0D] p-6 space-y-4">
             <h2 style={{ fontFamily: bundle.theme.fontHeading }} className="text-xl text-white border-b border-[#27272A] pb-3">
               Contact &amp; Delivery Address
@@ -355,24 +550,36 @@ export function CheckoutPage() {
                 <input
                   id="chk-first"
                   type="text"
-                  required
                   maxLength={50}
                   value={firstName}
-                  onChange={(e) => setFirstName(e.target.value)}
-                  className="w-full h-11 px-3 bg-[#050505] border border-[#27272A] text-sm text-white focus:outline-none focus:border-white"
+                  onChange={(e) => {
+                    setFirstName(e.target.value);
+                    clearFieldError('firstName');
+                  }}
+                  aria-invalid={Boolean(fieldErrors.firstName)}
+                  className={inputClass('firstName')}
                 />
+                {fieldErrors.firstName && (
+                  <p className="text-xs text-[#FCA5A5]">{fieldErrors.firstName}</p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <label htmlFor="chk-last" className="block text-xs text-[#D4D4D8]">Last Name *</label>
                 <input
                   id="chk-last"
                   type="text"
-                  required
                   maxLength={50}
                   value={lastName}
-                  onChange={(e) => setLastName(e.target.value)}
-                  className="w-full h-11 px-3 bg-[#050505] border border-[#27272A] text-sm text-white focus:outline-none focus:border-white"
+                  onChange={(e) => {
+                    setLastName(e.target.value);
+                    clearFieldError('lastName');
+                  }}
+                  aria-invalid={Boolean(fieldErrors.lastName)}
+                  className={inputClass('lastName')}
                 />
+                {fieldErrors.lastName && (
+                  <p className="text-xs text-[#FCA5A5]">{fieldErrors.lastName}</p>
+                )}
               </div>
             </div>
 
@@ -382,13 +589,19 @@ export function CheckoutPage() {
                 <input
                   id="chk-phone"
                   type="tel"
-                  required
-                  maxLength={16}
+                  maxLength={22}
                   placeholder="03XX-XXXXXXX"
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  className="w-full h-11 px-3 bg-[#050505] border border-[#27272A] text-sm text-white placeholder:text-[#52525B] focus:outline-none focus:border-white"
+                  onChange={(e) => {
+                    setPhone(e.target.value);
+                    clearFieldError('phone');
+                  }}
+                  aria-invalid={Boolean(fieldErrors.phone)}
+                  className={inputClass('phone')}
                 />
+                {fieldErrors.phone && (
+                  <p className="text-xs text-[#FCA5A5]">{fieldErrors.phone}</p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <label htmlFor="chk-email" className="block text-xs text-[#D4D4D8]">Email (Optional)</label>
@@ -397,9 +610,16 @@ export function CheckoutPage() {
                   type="email"
                   maxLength={160}
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="w-full h-11 px-3 bg-[#050505] border border-[#27272A] text-sm text-white focus:outline-none focus:border-white"
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    clearFieldError('email');
+                  }}
+                  aria-invalid={Boolean(fieldErrors.email)}
+                  className={inputClass('email')}
                 />
+                {fieldErrors.email && (
+                  <p className="text-xs text-[#FCA5A5]">{fieldErrors.email}</p>
+                )}
               </div>
             </div>
 
@@ -408,14 +628,19 @@ export function CheckoutPage() {
               <input
                 id="chk-addr1"
                 type="text"
-                required
-                minLength={10}
                 maxLength={220}
                 placeholder="House/Flat #, Street, Block / Area"
                 value={addressLine1}
-                onChange={(e) => setAddressLine1(e.target.value)}
-                className="w-full h-11 px-3 bg-[#050505] border border-[#27272A] text-sm text-white placeholder:text-[#52525B] focus:outline-none focus:border-white"
+                onChange={(e) => {
+                  setAddressLine1(e.target.value);
+                  clearFieldError('addressLine1');
+                }}
+                aria-invalid={Boolean(fieldErrors.addressLine1)}
+                className={inputClass('addressLine1')}
               />
+              {fieldErrors.addressLine1 && (
+                <p className="text-xs text-[#FCA5A5]">{fieldErrors.addressLine1}</p>
+              )}
             </div>
 
             <div className="space-y-1.5">
@@ -436,26 +661,38 @@ export function CheckoutPage() {
                 <input
                   id="chk-city"
                   type="text"
-                  required
                   maxLength={60}
                   value={city}
-                  onChange={(e) => setCity(e.target.value)}
-                  className="w-full h-11 px-3 bg-[#050505] border border-[#27272A] text-sm text-white focus:outline-none focus:border-white"
+                  onChange={(e) => {
+                    setCity(e.target.value);
+                    clearFieldError('city');
+                  }}
+                  aria-invalid={Boolean(fieldErrors.city)}
+                  className={inputClass('city')}
                 />
+                {fieldErrors.city && (
+                  <p className="text-xs text-[#FCA5A5]">{fieldErrors.city}</p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <label htmlFor="chk-prov" className="block text-xs text-[#D4D4D8]">Province *</label>
                 <select
                   id="chk-prov"
-                  required
                   value={province}
-                  onChange={(e) => setProvince(e.target.value)}
-                  className="w-full h-11 px-3 bg-[#050505] border border-[#27272A] text-sm text-white focus:outline-none focus:border-white"
+                  onChange={(e) => {
+                    setProvince(e.target.value);
+                    clearFieldError('province');
+                  }}
+                  aria-invalid={Boolean(fieldErrors.province)}
+                  className={inputClass('province')}
                 >
                   {PAKISTAN_PROVINCES.map((p) => (
                     <option key={p} value={p}>{p}</option>
                   ))}
                 </select>
+                {fieldErrors.province && (
+                  <p className="text-xs text-[#FCA5A5]">{fieldErrors.province}</p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <label htmlFor="chk-post" className="block text-xs text-[#D4D4D8]">Postal Code (Optional)</label>
@@ -465,9 +702,16 @@ export function CheckoutPage() {
                   maxLength={5}
                   placeholder="75500"
                   value={postalCode}
-                  onChange={(e) => setPostalCode(e.target.value)}
-                  className="w-full h-11 px-3 bg-[#050505] border border-[#27272A] text-sm text-white placeholder:text-[#52525B] focus:outline-none focus:border-white"
+                  onChange={(e) => {
+                    setPostalCode(e.target.value);
+                    clearFieldError('postalCode');
+                  }}
+                  aria-invalid={Boolean(fieldErrors.postalCode)}
+                  className={inputClass('postalCode')}
                 />
+                {fieldErrors.postalCode && (
+                  <p className="text-xs text-[#FCA5A5]">{fieldErrors.postalCode}</p>
+                )}
               </div>
             </div>
 
@@ -512,6 +756,10 @@ export function CheckoutPage() {
               </div>
             )}
 
+            {fieldErrors.paymentMethod && (
+              <p className="text-xs text-[#FCA5A5]">{fieldErrors.paymentMethod}</p>
+            )}
+
             <div className="space-y-2.5">
               {enabledMethods.map((pm) => {
                 const selected = paymentMethod === pm.method;
@@ -527,19 +775,30 @@ export function CheckoutPage() {
                           : 'border-[#27272A] hover:border-[#52525B] cursor-pointer'
                     }`}
                   >
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-3 min-h-[24px]">
                       <input
                         type="radio"
                         name="paymentMethod"
                         disabled={isDisabled}
                         checked={selected}
-                        onChange={() => setPaymentMethod(pm.method)}
-                        className="accent-white"
+                        onChange={() => {
+                          setPaymentMethod(pm.method);
+                          clearFieldError('paymentMethod');
+                        }}
+                        className="sr-only peer"
                       />
+                      <span
+                        aria-hidden="true"
+                        className={`w-4 h-4 shrink-0 rounded-full border flex items-center justify-center transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-white peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-[#0B0B0D] ${
+                          selected ? 'border-white bg-[#0B0B0D]' : 'border-[#71717A] bg-[#0B0B0D]'
+                        }`}
+                      >
+                        {selected && <span className="w-2 h-2 rounded-full bg-white" />}
+                      </span>
                       <span className="text-sm font-medium text-white">{pm.label}</span>
                     </div>
                     {selected && !isDisabled && (
-                      <div className="mt-3 pl-6 space-y-3 text-xs text-[#D4D4D8]">
+                      <div className="mt-3 pl-7 space-y-3 text-xs text-[#D4D4D8]">
                         <p>{pm.instructions}</p>
                         {pm.accountNumber && (
                           <div className="border border-[#27272A] bg-[#09090B] p-3 space-y-1">
@@ -565,17 +824,28 @@ export function CheckoutPage() {
                     type="text"
                     maxLength={80}
                     value={transactionReference}
-                    onChange={(e) => setTransactionReference(e.target.value)}
-                    placeholder="e.g. TXN-98421023"
-                    className="w-full h-11 px-3 bg-[#050505] border border-[#27272A] text-sm text-white placeholder:text-[#52525B] focus:outline-none focus:border-white"
+                    onChange={(e) => {
+                      setTransactionReference(e.target.value);
+                      clearFieldError('transactionReference');
+                    }}
+                    placeholder="e.g. TXN-98421023 or TID:98765"
+                    aria-invalid={Boolean(fieldErrors.transactionReference)}
+                    className={inputClass('transactionReference')}
                   />
+                  {fieldErrors.transactionReference && (
+                    <p className="text-xs text-[#FCA5A5]">{fieldErrors.transactionReference}</p>
+                  )}
                 </div>
 
                 <div className="space-y-1.5">
                   <label className="block text-xs text-[#D4D4D8]">
                     Upload Payment Screenshot * (PNG, JPG, WebP · max 5MB)
                   </label>
-                  <label className="flex items-center justify-center gap-2 h-12 border border-dashed border-[#52525B] bg-[#050505] text-xs text-[#D4D4D8] hover:border-white cursor-pointer px-4">
+                  <label
+                    className={`flex items-center justify-center gap-2 h-12 border border-dashed bg-[#050505] text-xs text-[#D4D4D8] hover:border-white cursor-pointer px-4 ${
+                      fieldErrors.proof ? 'border-[#EF4444]' : 'border-[#52525B]'
+                    }`}
+                  >
                     <Upload className="w-4 h-4" aria-hidden="true" />
                     <span>
                       {uploadingProof
@@ -591,6 +861,9 @@ export function CheckoutPage() {
                       className="sr-only"
                     />
                   </label>
+                  {fieldErrors.proof && (
+                    <p className="text-xs text-[#FCA5A5]">{fieldErrors.proof}</p>
+                  )}
                   {proofMediaId && (
                     <p className="text-xs text-[#22C55E] flex items-center gap-1.5">
                       <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -604,27 +877,66 @@ export function CheckoutPage() {
 
           {/* Returns / Exchange Acknowledgment */}
           {!bundle.featureFlags.returnsWorkflowEnabled && (
-            <div className="border border-[#27272A] bg-[#0B0B0D] p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs tracking-[0.14em] uppercase text-white font-semibold">
-                  {t('checkout.noReturnsTitle', 'No Returns or Exchanges Policy')}
-                </h3>
-                <Link to="/returns-policy" className="text-[11px] text-[#A1A1AA] hover:text-white underline">
-                  Read full policy
-                </Link>
-              </div>
+            <div
+              className={`border bg-[#0B0B0D] p-5 space-y-3 ${
+                fieldErrors.acceptedPolicy ? 'border-[#EF4444]' : 'border-[#27272A]'
+              }`}
+            >
+              <h3 className="text-xs tracking-[0.14em] uppercase text-white font-semibold">
+                {t('checkout.noReturnsTitle', 'No Returns or Exchanges Policy')}
+              </h3>
               <p className="text-xs text-[#A1A1AA] leading-relaxed">
                 {t('checkout.noReturnsText')}
               </p>
-              <label className="flex items-start gap-2.5 text-xs text-[#F5F5F5] cursor-pointer pt-1">
+
+              <div>
                 <input
+                  id="accept-no-returns-policy"
                   type="checkbox"
                   checked={acceptedPolicy}
-                  onChange={(e) => setAcceptedPolicy(e.target.checked)}
-                  className="mt-0.5 accent-white"
+                  onChange={(e) => {
+                    setAcceptedPolicy(e.target.checked);
+                    clearFieldError('acceptedPolicy');
+                  }}
+                  aria-invalid={Boolean(fieldErrors.acceptedPolicy)}
+                  className="sr-only peer"
                 />
-                <span>{t('checkout.noReturnsCheckbox', 'I have read and accept the Returns & Exchange Policy.')}</span>
-              </label>
+                <label
+                  htmlFor="accept-no-returns-policy"
+                  className="flex items-start gap-3 min-h-[44px] py-1.5 text-xs text-[#F5F5F5] cursor-pointer select-none peer-focus-visible:outline peer-focus-visible:outline-1 peer-focus-visible:outline-white peer-focus-visible:outline-offset-2"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`w-5 h-5 shrink-0 flex items-center justify-center border transition-colors ${
+                      acceptedPolicy
+                        ? 'bg-white border-white text-[#050505]'
+                        : fieldErrors.acceptedPolicy
+                          ? 'bg-[#0B0B0D] border-[#EF4444] text-transparent'
+                          : 'bg-[#0B0B0D] border-[#71717A] text-transparent'
+                    }`}
+                  >
+                    {acceptedPolicy && <Check className="w-3.5 h-3.5 stroke-[3]" aria-hidden="true" />}
+                  </span>
+                  <span className="leading-snug pt-0.5">
+                    {t('checkout.noReturnsCheckbox', 'I have read and accept the Returns & Exchange Policy.')}
+                  </span>
+                </label>
+              </div>
+
+              {fieldErrors.acceptedPolicy && (
+                <p className="text-xs text-[#FCA5A5]">{fieldErrors.acceptedPolicy}</p>
+              )}
+
+              <div>
+                <Link
+                  to="/returns-policy"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-block text-[11px] text-[#A1A1AA] hover:text-white underline underline-offset-2"
+                >
+                  Read full policy
+                </Link>
+              </div>
             </div>
           )}
         </div>
@@ -667,7 +979,7 @@ export function CheckoutPage() {
               <button
                 type="button"
                 onClick={handleApplyCoupon}
-                className="h-10 px-4 border border-[#71717A] text-xs uppercase tracking-wider text-white hover:bg-white hover:text-black transition-colors"
+                className="h-10 px-4 border border-[#71717A] text-xs uppercase tracking-wider text-white hover:bg-white hover:text-black transition-colors cursor-pointer"
               >
                 Apply
               </button>
@@ -704,6 +1016,15 @@ export function CheckoutPage() {
               </span>
             </div>
           </div>
+
+          {turnstileActive && (
+            <div className="space-y-1.5">
+              <div ref={turnstileContainerRef} className="min-h-[65px]" />
+              {fieldErrors.turnstile && (
+                <p className="text-xs text-[#FCA5A5]">{fieldErrors.turnstile}</p>
+              )}
+            </div>
+          )}
 
           {submitError && (
             <div role="alert" className="border border-[#EF4444]/60 bg-[#EF4444]/10 p-3 flex items-start gap-2 text-xs text-[#FCA5A5]">

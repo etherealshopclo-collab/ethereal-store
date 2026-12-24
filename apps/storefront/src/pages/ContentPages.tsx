@@ -61,7 +61,7 @@ export function AboutPage() {
   });
 
   return (
-    <div>
+    <div className="relative z-10">
       <PageBanner
         title={page.bannerTitle || t('about.title')}
         subtitle={page.bannerSubtitle || t('about.subtitle')}
@@ -91,7 +91,7 @@ export function ContactPage() {
   const waClean = bundle.footer.whatsappNumber.replace(/[^0-9]/g, '');
 
   return (
-    <div>
+    <div className="relative z-10">
       <PageBanner
         title={page?.bannerTitle || t('contact.title')}
         subtitle={page?.bannerSubtitle || t('contact.subtitle')}
@@ -150,7 +150,7 @@ export function FaqPage() {
   });
 
   return (
-    <div>
+    <div className="relative z-10">
       <PageBanner
         title={page.bannerTitle || t('faq.title')}
         subtitle={page.bannerSubtitle || t('faq.subtitle')}
@@ -182,7 +182,7 @@ export function PolicyPage({
   });
 
   return (
-    <div>
+    <div className="relative z-10">
       <PageBanner title={title} />
       <div className="max-w-3xl mx-auto px-4 sm:px-8 py-12 space-y-4 text-sm sm:text-base text-[#D4D4D8] leading-relaxed whitespace-pre-line">
         {t(bodyKey)}
@@ -206,7 +206,7 @@ export function CustomOrNotFoundPage() {
 
   if (customPage) {
     return (
-      <div>
+      <div className="relative z-10">
         <PageBanner
           title={customPage.bannerTitle || customPage.title}
           subtitle={customPage.bannerSubtitle}
@@ -221,7 +221,7 @@ export function CustomOrNotFoundPage() {
   }
 
   return (
-    <div className="max-w-xl mx-auto px-4 sm:px-8 py-24 text-center space-y-5">
+    <div className="relative z-10 max-w-xl mx-auto px-4 sm:px-8 py-24 text-center space-y-5">
       <h1 style={{ fontFamily: bundle.theme.fontHeading }} className="text-4xl text-white">
         {t('notFound.title', '404 — Page Not Found')}
       </h1>
@@ -243,7 +243,7 @@ export function MaintenancePage() {
   usePageSeo({ title: 'Maintenance — ETHEREAL', description: null, ogImageUrl: null });
 
   return (
-    <div className="min-h-screen bg-[#050505] text-[#F5F5F5] flex items-center justify-center p-6">
+    <div className="relative z-10 min-h-screen bg-[#050505] text-[#F5F5F5] flex items-center justify-center p-6">
       <div className="max-w-lg border border-[#27272A] bg-[#0B0B0D] p-8 sm:p-10 text-center space-y-4">
         <p style={{ fontFamily: bundle.theme.fontHeading }} className="text-2xl tracking-[0.2em] uppercase text-white">
           {t('brand.name', 'ETHEREAL')}

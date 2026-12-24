@@ -20,7 +20,7 @@ export function OrderConfirmationPage() {
     stateOrder.paymentStatus === 'Pending Verification';
 
   return (
-    <div style={{ maxWidth: '780px' }} className="mx-auto px-4 sm:px-8 py-14 space-y-6">
+    <div style={{ maxWidth: '780px' }} className="relative z-10 mx-auto px-4 sm:px-8 py-14 space-y-6">
       <div className="border border-[#27272A] bg-[#0B0B0D] p-6 sm:p-8 space-y-6">
         <div className="flex items-start gap-4 border-b border-[#27272A] pb-5">
           <CheckCircle2 className="w-7 h-7 text-[#22C55E] shrink-0 mt-0.5" aria-hidden="true" />

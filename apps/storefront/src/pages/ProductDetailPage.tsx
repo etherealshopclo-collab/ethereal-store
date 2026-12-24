@@ -132,11 +132,13 @@ export function ProductDetailPage() {
   }
 
   const activeVariant =
-    product.variants.find((v) => v.id === selectedVariantId) ?? product.variants[0];
+    product.variants.find((v) => v.id === selectedVariantId && v.isActive) ??
+    product.variants.find((v) => v.isActive && v.stock > 0) ??
+    product.variants.find((v) => v.isActive);
   const existingVariantQty = activeVariant
     ? cart.find((item) => item.variantId === activeVariant.id)?.quantity ?? 0
     : 0;
-  const maxStock = activeVariant?.stock ?? 0;
+  const maxStock = activeVariant && activeVariant.isActive ? activeVariant.stock : 0;
   const maxAvailable = Math.max(
     0,
     Math.min(
@@ -146,7 +148,7 @@ export function ProductDetailPage() {
     )
   );
   const totalProductStock = product.variants.reduce((sum, v) => sum + (v.isActive ? v.stock : 0), 0);
-  const isVariantSoldOut = !activeVariant || maxStock <= 0;
+  const isVariantSoldOut = !activeVariant || !activeVariant.isActive || maxStock <= 0;
   const isOrderLimitReached = !isVariantSoldOut && maxAvailable <= 0;
   const unitPrice = effectiveUnitPricePaisa(product.pricePaisa, product.salePricePaisa);
   const hasDiscount =
@@ -174,17 +176,17 @@ export function ProductDetailPage() {
 
   const handleAdd = () => {
     if (isVariantSoldOut || isOrderLimitReached || !activeVariant) return;
-    addToCart(product, activeVariant.id, qty);
+    const res = addToCart(product, activeVariant.id, qty);
+    if (!res.ok) return;
     setQty(1);
     setAddedBanner(true);
     window.setTimeout(() => setAddedBanner(false), 1600);
   };
 
   const handleBuyNow = () => {
-    if (isVariantSoldOut || !activeVariant) return;
-    if (!isOrderLimitReached) {
-      addToCart(product, activeVariant.id, qty);
-    }
+    if (isVariantSoldOut || isOrderLimitReached || !activeVariant) return;
+    const res = addToCart(product, activeVariant.id, qty);
+    if (!res.ok) return;
     navigate('/checkout');
   };
 
@@ -359,7 +361,21 @@ export function ProductDetailPage() {
                             disabled={outOfStock}
                             onClick={() => {
                               setSelectedVariantId(variant.id);
-                              setQty((prev) => Math.max(1, Math.min(prev, variant.stock)));
+                              const existingForNext =
+                                cart.find((item) => item.variantId === variant.id)?.quantity ?? 0;
+                              const remainingOrderUnits = Math.max(
+                                0,
+                                orderLimits.maxTotalUnitsPerOrder - cartCount
+                              );
+                              const nextCap = Math.max(
+                                1,
+                                Math.min(
+                                  variant.stock - existingForNext,
+                                  orderLimits.maxQtyPerVariant - existingForNext,
+                                  remainingOrderUnits
+                                )
+                              );
+                              setQty((prev) => Math.max(1, Math.min(prev, nextCap)));
                             }}
                             className={`min-w-[44px] h-10 px-3 text-sm border transition-colors cursor-pointer disabled:opacity-40 disabled:line-through disabled:cursor-not-allowed ${
                               selected
@@ -424,7 +440,7 @@ export function ProductDetailPage() {
             <div className="space-y-3 pt-2">
               <button
                 type="button"
-                disabled={isVariantSoldOut || totalProductStock <= 0}
+                disabled={isVariantSoldOut || isOrderLimitReached || totalProductStock <= 0}
                 onClick={handleAdd}
                 style={{
                   backgroundColor: bundle.theme.btnPrimaryBg,
@@ -437,15 +453,17 @@ export function ProductDetailPage() {
                 <span>
                   {isVariantSoldOut
                     ? t('pdp.soldOut', 'SOLD OUT')
-                    : addedBanner
-                      ? 'ADDED TO CART ✓'
-                      : t('pdp.addToCart', 'ADD TO CART')}
+                    : isOrderLimitReached
+                      ? 'ORDER LIMIT REACHED'
+                      : addedBanner
+                        ? 'ADDED TO CART ✓'
+                        : t('pdp.addToCart', 'ADD TO CART')}
                 </span>
               </button>
 
               <button
                 type="button"
-                disabled={isVariantSoldOut || totalProductStock <= 0}
+                disabled={isVariantSoldOut || isOrderLimitReached || totalProductStock <= 0}
                 onClick={handleBuyNow}
                 style={{
                   borderColor: bundle.theme.btnOutlineBorder,
@@ -458,6 +476,15 @@ export function ProductDetailPage() {
                 <Zap className="w-4 h-4" aria-hidden="true" />
                 <span>{t('pdp.buyNow', 'BUY NOW')}</span>
               </button>
+
+              {isOrderLimitReached && (
+                <p className="text-xs text-[#A1A1AA] text-center">
+                  You already have the maximum allowed units in your bag.{' '}
+                  <Link to="/cart" className="underline text-white">
+                    Review Cart
+                  </Link>
+                </p>
+              )}
 
               {addedBanner && (
                 <p className="text-xs text-[#D4D4D8] text-center">

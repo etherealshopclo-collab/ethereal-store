@@ -41,7 +41,7 @@ export function CartPage() {
   const bannerMobile = resolveMediaUrl(cartPage.bannerMobileMediaId || cartPage.bannerMediaId, true);
 
   return (
-    <div>
+    <div className="relative z-10">
       {/* Cart Banner matching Cart reference screenshot */}
       <section className="relative overflow-hidden border-b border-[#27272A] min-h-[200px] sm:min-h-[235px] flex items-center">
         {(bannerDesktop || bannerMobile) && (
@@ -171,7 +171,11 @@ export function CartPage() {
                         {(() => {
                           const prod = products.find((p) => p.id === item.productId);
                           const variant = prod?.variants.find((v) => v.id === item.variantId);
-                          const stockCap = variant ? variant.stock : orderLimits.maxQtyPerVariant;
+                          const stockCap = variant
+                            ? variant.isActive
+                              ? variant.stock
+                              : 0
+                            : orderLimits.maxQtyPerVariant;
                           const atLimit =
                             item.quantity >= Math.min(stockCap, orderLimits.maxQtyPerVariant) ||
                             cartCount >= orderLimits.maxTotalUnitsPerOrder;
@@ -181,9 +185,9 @@ export function CartPage() {
                                 type="button"
                                 aria-label={`Decrease ${item.name} quantity`}
                                 onClick={() => updateCartQty(item.variantId, -1)}
-                                className="w-8 h-8 flex items-center justify-center text-[#D4D4D8] hover:text-white cursor-pointer"
+                                className="min-w-[44px] min-h-[44px] flex items-center justify-center text-[#D4D4D8] hover:text-white cursor-pointer"
                               >
-                                <Minus className="w-3 h-3" aria-hidden="true" />
+                                <Minus className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
                               <span className="w-8 text-center text-xs tabular-nums text-white">
                                 {item.quantity}
@@ -193,9 +197,9 @@ export function CartPage() {
                                 aria-label={`Increase ${item.name} quantity`}
                                 disabled={atLimit}
                                 onClick={() => updateCartQty(item.variantId, 1)}
-                                className="w-8 h-8 flex items-center justify-center text-[#D4D4D8] hover:text-white disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                                className="min-w-[44px] min-h-[44px] flex items-center justify-center text-[#D4D4D8] hover:text-white disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
                               >
-                                <Plus className="w-3 h-3" aria-hidden="true" />
+                                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
                             </div>
                           );

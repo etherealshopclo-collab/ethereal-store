@@ -35,7 +35,7 @@ import {
 import { putPrivateObject } from './b2-s3.js';
 import { scheduleBackgroundTask, sendCustomerCancelNtfy, sendNewOrderNtfy } from './ntfy.js';
 
-const MIN_FORM_SUBMIT_MS = 2500;
+const MIN_FORM_SUBMIT_MS = 800;
 const MIN_PROOF_DIMENSION_PX = 120;
 const MAX_PROOF_DIMENSION_PX = 8000;
 
@@ -334,17 +334,14 @@ function toTrackedOrderRecord(order: OrderRecord): TrackedOrderRecord {
 
 export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
   const ip = getClientIp(c);
-  if (!(await checkPersistentRateLimit(c.env.DB, `checkout:ip:${ip}`, 5, 600))) {
-    return c.json({ error: 'Too many checkout requests. Please wait a few minutes and try again.' }, 429);
-  }
 
   const body = (await c.req.json().catch(() => null)) as CheckoutPayload | null;
   if (!body) {
     return c.json({ error: 'Invalid checkout request body.' }, 400);
   }
 
-  // Bot protection: honeypot field
-  if (typeof body.website === 'string' && body.website.trim().length > 0) {
+  // Bot protection: non-autofilled honeypot field
+  if (typeof body.hpContact === 'string' && body.hpContact.trim().length > 0) {
     return c.json({ error: 'Unable to process checkout submission.' }, 400);
   }
 
@@ -374,7 +371,7 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
     }
   }
 
-  // Strict Pakistan-specific & general field validation
+  // Strict Pakistan-specific & general field validation (runs BEFORE rate limiting so typos never burn quota)
   const firstCheck = validatePersonName(body.firstName || '', 'First name');
   if (!firstCheck.ok) return c.json({ error: firstCheck.error }, 400);
 
@@ -384,11 +381,6 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
   const phoneCheck = validatePakistaniPhone(body.phone || '');
   if (!phoneCheck.ok || !phoneCheck.normalized) return c.json({ error: phoneCheck.error }, 400);
   const phoneNorm = phoneCheck.normalized;
-
-  // Per-phone persistent rate limit (3 / 10 min)
-  if (!(await checkPersistentRateLimit(c.env.DB, `checkout:phone:${phoneNorm}`, 3, 600))) {
-    return c.json({ error: 'Too many orders submitted from this phone number. Please wait before trying again.' }, 429);
-  }
 
   const emailCheck = validateEmail(body.email, false);
   if (!emailCheck.ok) return c.json({ error: emailCheck.error }, 400);
@@ -424,24 +416,6 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
   const postalVal = postalCheck.normalized || null;
   const txRef = txRefCheck.normalized || null;
 
-  // Abuse blocklist check (phone or IP) — polite generic message
-  if (await isBlockedByAbuseList(c.env.DB, phoneNorm, ip)) {
-    return c.json(
-      { error: 'We are unable to accept online orders from your details right now. Please contact support.' },
-      403
-    );
-  }
-
-  const orderLimits = await readStoredOrderLimits(c.env);
-
-  // Optional Cloudflare Turnstile verification (only when enabled AND secret env var is set)
-  if (orderLimits.turnstileEnabled && c.env.TURNSTILE_SECRET_KEY) {
-    const ok = await verifyTurnstileToken(c.env.TURNSTILE_SECRET_KEY, body.turnstileToken || '', ip);
-    if (!ok) {
-      return c.json({ error: 'Security verification failed. Please retry the human check.' }, 400);
-    }
-  }
-
   const returnsFlag = await c.env.DB.prepare(
     `SELECT enabled FROM feature_flags WHERE key = 'returnsWorkflowEnabled'`
   ).first<{ enabled: number }>();
@@ -449,6 +423,8 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
   if (!returnsWorkflowEnabled && !body.acceptedNoReturnsPolicy) {
     return c.json({ error: 'You must accept the Returns & Exchange Policy before placing an order.' }, 400);
   }
+
+  const orderLimits = await readStoredOrderLimits(c.env);
 
   if (!Array.isArray(body.items) || body.items.length === 0) {
     return c.json({ error: 'Your cart is empty.' }, 400);
@@ -483,7 +459,36 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
     }
   }
 
-  // Repeat-order cooldown check (by phone and by hashed IP bucket)
+  // Persistent rate limits (applied AFTER basic field/policy/items validation)
+  // IP limit is CGNAT-friendly (15 / 10 min); per-phone limit stays strict (5 / 10 min)
+  if (!(await checkPersistentRateLimit(c.env.DB, `checkout:ip:${ip}`, 15, 600))) {
+    return c.json({ error: 'Too many checkout requests. Please wait a few minutes and try again.' }, 429);
+  }
+  if (!(await checkPersistentRateLimit(c.env.DB, `checkout:phone:${phoneNorm}`, 5, 600))) {
+    return c.json({ error: 'Too many orders submitted from this phone number. Please wait before trying again.' }, 429);
+  }
+
+  // Abuse blocklist check (phone or IP) — polite generic message
+  if (await isBlockedByAbuseList(c.env.DB, phoneNorm, ip)) {
+    return c.json(
+      { error: 'We are unable to accept online orders from your details right now. Please contact support.' },
+      403
+    );
+  }
+
+  // Optional Cloudflare Turnstile verification (only when enabled, site key configured, AND secret env var set)
+  if (
+    orderLimits.turnstileEnabled === true &&
+    orderLimits.turnstileSiteKey.trim().length > 0 &&
+    Boolean(c.env.TURNSTILE_SECRET_KEY)
+  ) {
+    const ok = await verifyTurnstileToken(c.env.TURNSTILE_SECRET_KEY!, body.turnstileToken || '', ip);
+    if (!ok) {
+      return c.json({ error: 'Security verification failed. Please retry the human check.' }, 400);
+    }
+  }
+
+  // Repeat-order cooldown check strictly scoped to normalized phone (avoids Pakistani carrier CGNAT false positives)
   if (orderLimits.repeatOrderCooldownMinutes > 0) {
     const cooldownCutoff = new Date(Date.now() - orderLimits.repeatOrderCooldownMinutes * 60_000).toISOString();
     const recentPhoneOrder = await c.env.DB.prepare(
@@ -500,27 +505,6 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
         },
         429
       );
-    }
-
-    if (ip && ip !== 'local') {
-      const ipHash = (await sha256Hex(`cd:${ip}`)).slice(0, 24);
-      try {
-        const ipCooldown = await c.env.DB.prepare(
-          `SELECT reset_at FROM rate_limits WHERE bucket_key = ? AND reset_at > ?`
-        )
-          .bind(`order_cd_ip:${ipHash}`, Date.now())
-          .first<{ reset_at: number }>();
-        if (ipCooldown) {
-          return c.json(
-            {
-              error: `Please wait ${orderLimits.repeatOrderCooldownMinutes} minutes before placing another order from this device.`,
-            },
-            429
-          );
-        }
-      } catch {
-        // Ignore if rate_limits table not yet created
-      }
     }
   }
 
@@ -967,19 +951,40 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
     }
   }
   if (stockConflict) {
-    // Compensating rollback for any partial stock rows that did update + coupon release
+    // Complete compensating rollback: delete order (+ cascaded order_items), remove stock_movements,
+    // restore any stock rows that did update, roll back daily & product aggregates, and release coupon
     const rollbackStmts: D1PreparedStatement[] = [
       c.env.DB.prepare('DELETE FROM orders WHERE id = ?').bind(orderId),
+      c.env.DB.prepare('DELETE FROM stock_movements WHERE reference_id = ?').bind(orderId),
+      c.env.DB.prepare(
+        `UPDATE daily_aggregates
+         SET orders_count = MAX(0, orders_count - 1),
+             units_sold = MAX(0, units_sold - ?),
+             gross_revenue_paisa = MAX(0, gross_revenue_paisa - ?),
+             estimated_cost_paisa = MAX(0, estimated_cost_paisa - ?),
+             updated_at = ?
+         WHERE date_karachi = ?`
+      ).bind(totalUnits, totals.totalPaisa, estimatedCostPaisa, now, dateKarachi),
     ];
     for (let i = 0; i < resolvedLines.length; i++) {
+      const line = resolvedLines[i];
       if ((batchResults[i + 1]?.meta?.changes ?? 0) === 1) {
-        const line = resolvedLines[i];
         rollbackStmts.push(
           c.env.DB.prepare(
             `UPDATE product_variants SET stock = stock + ?, sold_count = MAX(0, sold_count - ?) WHERE id = ?`
           ).bind(line.quantity, line.quantity, line.variantId)
         );
       }
+      rollbackStmts.push(
+        c.env.DB.prepare(
+          `UPDATE product_aggregates
+           SET units_sold = MAX(0, units_sold - ?),
+               gross_revenue_paisa = MAX(0, gross_revenue_paisa - ?),
+               estimated_cost_paisa = MAX(0, estimated_cost_paisa - ?),
+               updated_at = ?
+           WHERE product_id = ?`
+        ).bind(line.quantity, line.lineTotalPaisa, line.unitCostPaisa * line.quantity, now, line.productId)
+      );
     }
     await c.env.DB.batch(rollbackStmts).catch(() => {});
     await releaseCoupon();
@@ -987,19 +992,6 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
       { error: 'One of the selected items sold out while you were checking out. Stock was not deducted.' },
       409
     );
-  }
-
-  // Record IP cooldown marker in rate_limits (hashed; zero raw IP stored on orders)
-  if (orderLimits.repeatOrderCooldownMinutes > 0 && ip && ip !== 'local') {
-    const ipHash = (await sha256Hex(`cd:${ip}`)).slice(0, 24);
-    const cdResetAt = Date.now() + orderLimits.repeatOrderCooldownMinutes * 60_000;
-    await c.env.DB.prepare(
-      `INSERT INTO rate_limits (bucket_key, count, reset_at) VALUES (?, 1, ?)
-       ON CONFLICT(bucket_key) DO UPDATE SET count = 1, reset_at = excluded.reset_at`
-    )
-      .bind(`order_cd_ip:${ipHash}`, cdResetAt)
-      .run()
-      .catch(() => {});
   }
 
   const created = await loadOrderRecordById(c.env, orderId);

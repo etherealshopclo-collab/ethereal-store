@@ -411,6 +411,7 @@ export interface CheckoutPayload {
   acceptedNoReturnsPolicy: boolean;
   items: CartItemInput[];
   // Anti-bot fields (optional for backward compatibility)
+  hpContact?: string;
   website?: string;
   formStartedAt?: number;
   turnstileToken?: string;

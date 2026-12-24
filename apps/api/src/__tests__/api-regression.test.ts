@@ -1339,9 +1339,10 @@ describe('ETHEREAL Platform Regression Suite', () => {
     expect((await postChk(basePayload({ phone: '03027778804', firstName: 'test' }), '203.0.113.4')).status).toBe(400);
     expect((await postChk(basePayload({ phone: '03027778805', addressLine1: 'Karachi' }), '203.0.113.5')).status).toBe(400);
     expect((await postChk(basePayload({ phone: '03027778806', province: 'Narnia' }), '203.0.113.6')).status).toBe(400);
-    // Honeypot & bot timing guard
-    expect((await postChk(basePayload({ phone: '03027778807', website: 'https://spam.example' }), '203.0.113.7')).status).toBe(400);
+    // Honeypot (hpContact) & bot timing guard (800ms); autofill-prone "website" field does NOT break real checkouts
+    expect((await postChk(basePayload({ phone: '03027778807', hpContact: 'https://spam.example' }), '203.0.113.7')).status).toBe(400);
     expect((await postChk(basePayload({ phone: '03027778808', formStartedAt: Date.now() - 200 }), '203.0.113.8')).status).toBe(400);
+    expect((await postChk(basePayload({ phone: '03027778819', website: 'https://autofill.example', formStartedAt: Date.now() - 1200 }), '203.0.113.18')).status).toBe(201);
 
     // COD cap exceeded (configure Rs. 5,000 cap via Owner endpoint, test 5-pc COD order, then restore default Rs. 15,000)
     const setCapRes = await req('/api/admin/settings/order-limits', {
@@ -1495,7 +1496,8 @@ describe('ETHEREAL Platform Regression Suite', () => {
       }),
     ]);
     const statuses = [r1.status, r2.status].sort();
-    expect(statuses).toEqual([201, 400]);
+    expect(statuses[0]).toBe(201);
+    expect([400, 409]).toContain(statuses[1]);
 
     const winningOrder = ((r1.status === 201 ? await r1.json() : await r2.json()) as {
       order: { id: string; orderNumber: string; phone: string };
@@ -1577,16 +1579,40 @@ describe('ETHEREAL Platform Regression Suite', () => {
     });
     expect(blkChk.status).toBe(403);
 
-    // D1-backed IP rate limit (max 5 checkouts / 10m)
+    // Failed field validation must NOT burn checkout IP rate-limit quota
+    const cleanValIp = '203.0.113.98';
+    for (let i = 0; i < 20; i++) {
+      const badRes = await req('/api/storefront/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': cleanValIp },
+        body: JSON.stringify({
+          ...raceBody(`idem-badval-${i}`, `033500022${10 + i}`),
+          firstName: 'test',
+        }),
+      });
+      expect(badRes.status).toBe(400);
+    }
+    const validAfterTypos = await req('/api/storefront/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': cleanValIp },
+      body: JSON.stringify({
+        ...raceBody('idem-valid-after-typos', '03350003311'),
+        couponCode: undefined,
+      }),
+    });
+    expect(validAfterTypos.status).toBe(201);
+
+    // D1-backed IP rate limit (max 15 validated checkouts / 10m)
     const rlIp = '203.0.113.99';
     let hit429 = false;
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 16; i++) {
       const res = await req('/api/storefront/checkout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': rlIp },
         body: JSON.stringify({
           ...raceBody(`idem-rl-${i}`, `033500011${10 + i}`),
-          firstName: 'test', // rejected fast after rate limit check
+          couponCode: undefined,
+          paymentMethod: 'JazzCash', // passes field validation, rejected after rate limit for missing proof
         }),
       });
       if (res.status === 429) hit429 = true;
@@ -1626,5 +1652,193 @@ describe('ETHEREAL Platform Regression Suite', () => {
         body: JSON.stringify({ bundle: { pages: [], pad: 'x'.repeat(2 * 1024 * 1024 + 100) } }),
       })).status
     ).toBe(413);
+  });
+
+  it('allows two different phones on the same CGNAT IP, enforces per-phone cooldown, guards Turnstile strictly on all 3 settings, and rolls back aggregates on stockConflict', async () => {
+    const otherProd = await env.DB.prepare(
+      `SELECT pv.id AS variant_id, pv.product_id FROM product_variants pv WHERE pv.product_id != 'prod-the-blade' AND pv.is_active = 1 LIMIT 1`
+    ).first<{ variant_id: string; product_id: string }>();
+    expect(otherProd).toBeTruthy();
+
+    await env.DB.prepare(`UPDATE product_variants SET stock = 20 WHERE id IN (?, ?)`).bind(bladeVariantId, otherProd!.variant_id).run();
+    // Re-ensure Karachi shipping zone exists (earlier Admin CRUD test deletes zones[0])
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO shipping_zones (id, name, city_match, rate_paisa, estimated_days_min, estimated_days_max, estimate_disclaimer, is_default, is_active)
+       VALUES ('zone-karachi', 'Karachi', 'karachi', 25000, 2, 3, 'Estimate only — courier dependent', 0, 1)`
+    ).run();
+
+    const makeOrder = (overrides: Record<string, unknown> = {}) => ({
+      idempotencyKey: `idem-cgnat-${Math.random().toString(36).slice(2, 12)}`,
+      firstName: 'Ayesha',
+      lastName: 'Malik',
+      phone: '03361112233',
+      addressLine1: 'House 7, Block 2, Gulshan-e-Iqbal',
+      city: 'Karachi, Sindh',
+      province: 'Sindh',
+      country: 'Pakistan',
+      paymentMethod: 'COD',
+      acceptedNoReturnsPolicy: true,
+      items: [{ productId: 'prod-the-blade', variantId: bladeVariantId, quantity: 1 }],
+      ...overrides,
+    });
+
+    // 1. Two different phone numbers on the same IP (Pakistan carrier CGNAT) both succeed
+    const sharedIp = '203.0.113.200';
+    const cgnat1 = await req('/api/storefront/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': sharedIp },
+      body: JSON.stringify(makeOrder({ phone: '03361112201' })),
+    });
+    expect(cgnat1.status).toBe(201);
+    const cgnat1Json = (await cgnat1.json()) as { order: { deliveryPaisa: number } };
+    expect(cgnat1Json.order.deliveryPaisa).toBe(25000);
+
+    const cgnat2 = await req('/api/storefront/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': sharedIp },
+      body: JSON.stringify(makeOrder({ phone: '03361112202' })),
+    });
+    expect(cgnat2.status).toBe(201);
+
+    // Same phone number still hits repeat-order cooldown (429)
+    const repeatSamePhone = await req('/api/storefront/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.201' },
+      body: JSON.stringify(makeOrder({ phone: '03361112201' })),
+    });
+    expect(repeatSamePhone.status).toBe(429);
+
+    // 2. Turnstile only enforces when enabled + siteKey + TURNSTILE_SECRET_KEY are ALL present
+    const turnstileEnv: Env = { ...env, TURNSTILE_SECRET_KEY: 'test-turnstile-secret' };
+    await req('/api/admin/settings/order-limits', {
+      method: 'PUT',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ turnstileEnabled: true, turnstileSiteKey: '' }),
+    });
+    // Missing site key -> must NOT brick checkout
+    const tsNoSiteKey = await req(
+      '/api/storefront/checkout',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.202' },
+        body: JSON.stringify(makeOrder({ phone: '03361112203' })),
+      },
+      turnstileEnv
+    );
+    expect(tsNoSiteKey.status).toBe(201);
+
+    // All three set -> enforces Turnstile token verification
+    await req('/api/admin/settings/order-limits', {
+      method: 'PUT',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ turnstileEnabled: true, turnstileSiteKey: '0x4AAAAA_TEST_KEY' }),
+    });
+    const tsBlocked = await req(
+      '/api/storefront/checkout',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.203' },
+        body: JSON.stringify(makeOrder({ phone: '03361112204' })),
+      },
+      turnstileEnv
+    );
+    expect(tsBlocked.status).toBe(400);
+
+    // Restore Turnstile disabled
+    await req('/api/admin/settings/order-limits', {
+      method: 'PUT',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ turnstileEnabled: false, turnstileSiteKey: '' }),
+    });
+
+    // 3. Complete rollback on concurrent stockConflict leaves daily_aggregates, product_aggregates, stock_movements & variant stock clean
+    const beforeDaily = await env.DB.prepare(
+      `SELECT orders_count, units_sold, gross_revenue_paisa, estimated_cost_paisa FROM daily_aggregates ORDER BY date_karachi DESC LIMIT 1`
+    ).first<{ orders_count: number; units_sold: number; gross_revenue_paisa: number; estimated_cost_paisa: number }>();
+    const beforeBladeAgg = await env.DB.prepare(
+      `SELECT units_sold, gross_revenue_paisa, estimated_cost_paisa FROM product_aggregates WHERE product_id = 'prod-the-blade'`
+    ).first<{ units_sold: number; gross_revenue_paisa: number; estimated_cost_paisa: number }>();
+    const beforeOtherAgg = await env.DB.prepare(
+      `SELECT units_sold, gross_revenue_paisa, estimated_cost_paisa FROM product_aggregates WHERE product_id = ?`
+    )
+      .bind(otherProd!.product_id)
+      .first<{ units_sold: number; gross_revenue_paisa: number; estimated_cost_paisa: number }>();
+    const beforeMovements = (
+      await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM stock_movements`).first<{ cnt: number }>()
+    )!.cnt;
+    const beforeBladeStock = (
+      await env.DB.prepare(`SELECT stock FROM product_variants WHERE id = ?`).bind(bladeVariantId).first<{ stock: number }>()
+    )!.stock;
+
+    // Intercept DB.batch on the checkout commit batch to simulate a concurrent 0-row stock UPDATE on line 2
+    const origBatch = env.DB.batch.bind(env.DB);
+    let intercepted = false;
+    const proxyDb = new Proxy(env.DB, {
+      get(target, prop, receiver) {
+        if (prop === 'batch') {
+          return async (stmts: D1PreparedStatement[]) => {
+            const results = await origBatch(stmts);
+            if (!intercepted && stmts.length >= 6) {
+              intercepted = true;
+              const cloned = [...results];
+              // index 0 = customers, index 1 = blade stock update (1 row), index 2 = otherProd stock update (simulate 0-row conflict)
+              cloned[2] = { ...cloned[2], meta: { ...cloned[2].meta, changes: 0 } } as D1Result<unknown>;
+              return cloned;
+            }
+            return results;
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    const conflictEnv: Env = { ...env, DB: proxyDb };
+    const conflictRes = await req(
+      '/api/storefront/checkout',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.204' },
+        body: JSON.stringify(
+          makeOrder({
+            phone: '03361112205',
+            items: [
+              { productId: 'prod-the-blade', variantId: bladeVariantId, quantity: 1 },
+              { productId: otherProd!.product_id, variantId: otherProd!.variant_id, quantity: 1 },
+            ],
+          })
+        ),
+      },
+      conflictEnv
+    );
+    expect(conflictRes.status).toBe(409);
+    expect(intercepted).toBe(true);
+
+    const afterDaily = await env.DB.prepare(
+      `SELECT orders_count, units_sold, gross_revenue_paisa, estimated_cost_paisa FROM daily_aggregates ORDER BY date_karachi DESC LIMIT 1`
+    ).first<{ orders_count: number; units_sold: number; gross_revenue_paisa: number; estimated_cost_paisa: number }>();
+    const afterBladeAgg = await env.DB.prepare(
+      `SELECT units_sold, gross_revenue_paisa, estimated_cost_paisa FROM product_aggregates WHERE product_id = 'prod-the-blade'`
+    ).first<{ units_sold: number; gross_revenue_paisa: number; estimated_cost_paisa: number }>();
+    const afterOtherAgg = await env.DB.prepare(
+      `SELECT units_sold, gross_revenue_paisa, estimated_cost_paisa FROM product_aggregates WHERE product_id = ?`
+    )
+      .bind(otherProd!.product_id)
+      .first<{ units_sold: number; gross_revenue_paisa: number; estimated_cost_paisa: number }>();
+    const afterMovements = (
+      await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM stock_movements`).first<{ cnt: number }>()
+    )!.cnt;
+    const afterBladeStock = (
+      await env.DB.prepare(`SELECT stock FROM product_variants WHERE id = ?`).bind(bladeVariantId).first<{ stock: number }>()
+    )!.stock;
+
+    expect(afterDaily).toEqual(beforeDaily);
+    expect(afterBladeAgg).toEqual(beforeBladeAgg);
+    expect(afterOtherAgg?.units_sold ?? 0).toBe(beforeOtherAgg?.units_sold ?? 0);
+    expect(afterOtherAgg?.gross_revenue_paisa ?? 0).toBe(beforeOtherAgg?.gross_revenue_paisa ?? 0);
+    expect(afterMovements).toBe(beforeMovements);
+    expect(afterBladeStock).toBe(beforeBladeStock);
   });
 });

@@ -328,8 +328,8 @@ export function validateCity(raw: string): ValidationResult {
   if (normalized.length < 2 || normalized.length > 60) {
     return { ok: false, error: 'City must be between 2 and 60 characters.' };
   }
-  if (!/^[\p{L}][\p{L}\s.'-]*$/u.test(normalized)) {
-    return { ok: false, error: 'City may only contain letters, spaces, hyphens, or dots.' };
+  if (!/^[\p{L}][\p{L}\s.',-]*$/u.test(normalized)) {
+    return { ok: false, error: 'City may only contain letters, spaces, commas, hyphens, or dots.' };
   }
   if (/([\p{L}])\1{3,}/iu.test(normalized)) {
     return { ok: false, error: 'Please enter a valid Pakistani city name.' };
@@ -374,7 +374,7 @@ export function validateTransactionRef(raw: string | undefined | null): Validati
   if (normalized.length < 4 || normalized.length > 80) {
     return { ok: false, error: 'Transaction reference must be between 4 and 80 characters.' };
   }
-  if (!/^[A-Za-z0-9._\-\/ ]+$/.test(normalized)) {
+  if (!/^[A-Za-z0-9._\-\/#: ]+$/.test(normalized)) {
     return { ok: false, error: 'Transaction reference contains invalid characters.' };
   }
   return { ok: true, normalized };
@@ -404,9 +404,21 @@ export function sanitizeSafeHref(url: string | null | undefined): string {
   return '';
 }
 
+const NEGATION_PREFIX_RE = /\b(not|non|no|outside|except|excluding|without|never|near|besides)\b/i;
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function containsWholeTerm(haystack: string, term: string): boolean {
+  const pattern = new RegExp(`(?:^|[\\s,./\\-()])${escapeRegExp(term)}(?:$|[\\s,./\\-()])`, 'i');
+  return pattern.test(haystack);
+}
+
 /**
- * Matches a shipping zone strictly by normalized exact city or comma-separated city tokens.
- * Prevents spoofing like "not karachi" or "lahore karachi" from matching the Karachi flat rate.
+ * Matches a shipping zone by exact city token first, then safe area/province variations
+ * (e.g. "Karachi, Sindh", "DHA Karachi", "Karachi South", "North Nazimabad, Karachi").
+ * Blocks spoofing such as "not karachi" (negation) or "lahore karachi" (conflicting PK city).
  */
 export function matchShippingZoneForCity(
   zones: ShippingZone[],
@@ -419,15 +431,42 @@ export function matchShippingZoneForCity(
     .replace(/\s+/g, ' ')
     .replace(/[.,]+$/g, '');
 
-  const exactMatch = activeZones.find((z) => {
-    if (!z.cityMatch) return false;
-    const tokens = z.cityMatch
-      .split(',')
-      .map((t) => t.trim().toLowerCase().replace(/\s+/g, ' '))
-      .filter(Boolean);
-    return tokens.includes(normalizedCity);
-  });
+  if (!normalizedCity) {
+    return activeZones.find((z) => z.isDefault) ?? activeZones[0];
+  }
 
-  if (exactMatch) return exactMatch;
+  const parsedZones = activeZones.map((z) => ({
+    zone: z,
+    tokens: z.cityMatch
+      ? z.cityMatch
+          .split(',')
+          .map((t) => t.trim().toLowerCase().replace(/\s+/g, ' '))
+          .filter(Boolean)
+      : [],
+  }));
+
+  // 1. Exact token match (fastest, highest confidence)
+  const exactMatch = parsedZones.find(({ tokens }) => tokens.includes(normalizedCity));
+  if (exactMatch) return exactMatch.zone;
+
+  // 2. Safe variation match (reject explicit negations and conflicting known PK cities)
+  if (!NEGATION_PREFIX_RE.test(normalizedCity)) {
+    const variationMatch = parsedZones.find(({ tokens }) => {
+      if (tokens.length === 0) return false;
+      const matchedToken = tokens.some((token) => token.length >= 3 && containsWholeTerm(normalizedCity, token));
+      if (!matchedToken) return false;
+      const tokenSet = new Set(tokens);
+      // Reject if input mentions any other known Pakistani city outside this zone's tokens
+      for (const knownCity of KNOWN_PK_CITY_TOKENS) {
+        if (tokenSet.has(knownCity)) continue;
+        if (containsWholeTerm(normalizedCity, knownCity)) {
+          return false;
+        }
+      }
+      return true;
+    });
+    if (variationMatch) return variationMatch.zone;
+  }
+
   return activeZones.find((z) => z.isDefault) ?? activeZones[0];
 }

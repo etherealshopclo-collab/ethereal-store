@@ -69,7 +69,7 @@ export function ShopPage() {
         : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4';
 
   return (
-    <div>
+    <div className="relative z-10">
       {/* Shop Hero Banner matching Shop reference image */}
       <section className="relative overflow-hidden border-b border-[#27272A] min-h-[210px] sm:min-h-[250px] flex items-center">
         {(bannerDesktop || bannerMobile) && (

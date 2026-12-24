@@ -10,12 +10,11 @@ interface ProductCardProps {
 
 export function ProductCard({ product }: ProductCardProps) {
   const { bundle, addToCart, t } = useStore();
-  const [addedFeedback, setAddedFeedback] = useState(false);
+  const [quickFeedback, setQuickFeedback] = useState<'none' | 'added' | 'limit'>('none');
 
-  const firstAvailableVariant =
-    product.variants.find((v) => v.isActive && v.stock > 0) ?? product.variants[0];
+  const firstAvailableVariant = product.variants.find((v) => v.isActive && v.stock > 0);
   const totalStock = product.variants.reduce((sum, v) => sum + (v.isActive ? v.stock : 0), 0);
-  const isSoldOut = totalStock <= 0;
+  const isSoldOut = totalStock <= 0 || !firstAvailableVariant;
 
   const activePrice = effectiveUnitPricePaisa(product.pricePaisa, product.salePricePaisa);
   const hasDiscount =
@@ -24,9 +23,15 @@ export function ProductCard({ product }: ProductCardProps) {
 
   const handleQuickAdd = () => {
     if (isSoldOut || !firstAvailableVariant) return;
-    addToCart(product, firstAvailableVariant.id, 1);
-    setAddedFeedback(true);
-    window.setTimeout(() => setAddedFeedback(false), 1100);
+    const res = addToCart(product, firstAvailableVariant.id, 1);
+    if (res.ok) {
+      setQuickFeedback('added');
+    } else if (res.reason === 'limit_reached') {
+      setQuickFeedback('limit');
+    } else {
+      return;
+    }
+    window.setTimeout(() => setQuickFeedback('none'), 1400);
   };
 
   return (
@@ -107,9 +112,11 @@ export function ProductCard({ product }: ProductCardProps) {
         >
           {isSoldOut
             ? t('shop.soldOut', 'SOLD OUT')
-            : addedFeedback
+            : quickFeedback === 'added'
               ? 'ADDED ✓'
-              : t('shop.addToCart', 'ADD TO CART')}
+              : quickFeedback === 'limit'
+                ? 'LIMIT REACHED'
+                : t('shop.addToCart', 'ADD TO CART')}
         </button>
       </div>
     </article>

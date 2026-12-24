@@ -7,6 +7,33 @@ import {
 } from '@ethereal/shared';
 import { API_BASE, useStore } from '../context/StoreContext';
 
+const NETWORK_ERROR_MESSAGE =
+  'Unable to reach the store server right now. Please check your internet connection and try again.';
+
+async function parseJsonResponse<T>(res: Response): Promise<T | null> {
+  try {
+    const raw = await res.text();
+    if (!raw || !raw.trim()) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function toFriendlyNetworkError(err: unknown, fallback: string): string {
+  if (err instanceof DOMException && err.name === 'AbortError') {
+    return NETWORK_ERROR_MESSAGE;
+  }
+  if (err instanceof TypeError) {
+    return NETWORK_ERROR_MESSAGE;
+  }
+  const msg = err instanceof Error ? err.message : '';
+  if (/failed to fetch|networkerror|load failed|abort/i.test(msg)) {
+    return NETWORK_ERROR_MESSAGE;
+  }
+  return msg || fallback;
+}
+
 export function OrderTrackingPage() {
   const { bundle, t } = useStore();
   const [orderNumber, setOrderNumber] = useState('');
@@ -40,13 +67,18 @@ export function OrderTrackingPage() {
           phone: phoneCheck.normalized,
         }),
       });
-      const data = (await res.json()) as { order?: TrackedOrderRecord; error?: string };
-      if (!res.ok || !data.order) {
-        throw new Error(data.error || 'No matching retained order found.');
+      const data = await parseJsonResponse<{ order?: TrackedOrderRecord; error?: string }>(res);
+      if (!res.ok || !data?.order) {
+        throw new Error(
+          data?.error ||
+            (!res.ok && res.status >= 500
+              ? NETWORK_ERROR_MESSAGE
+              : 'No matching retained order found.')
+        );
       }
       setOrder(data.order);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to locate order.');
+      setError(toFriendlyNetworkError(err, 'Unable to locate order.'));
     } finally {
       setLoading(false);
     }
@@ -71,13 +103,16 @@ export function OrderTrackingPage() {
           reason: cancelReason.trim().slice(0, 240) || 'Customer requested cancellation before shipping',
         }),
       });
-      const data = (await res.json()) as { order?: TrackedOrderRecord; error?: string };
-      if (!res.ok || !data.order) {
-        throw new Error(data.error || 'Cannot cancel this order.');
+      const data = await parseJsonResponse<{ order?: TrackedOrderRecord; error?: string }>(res);
+      if (!res.ok || !data?.order) {
+        throw new Error(
+          data?.error ||
+            (!res.ok && res.status >= 500 ? NETWORK_ERROR_MESSAGE : 'Cannot cancel this order.')
+        );
       }
       setOrder(data.order);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Cancellation failed.');
+      setError(toFriendlyNetworkError(err, 'Cancellation failed.'));
     } finally {
       setCancelling(false);
     }
@@ -87,7 +122,7 @@ export function OrderTrackingPage() {
     order && (order.fulfilmentStatus === 'Confirmed' || order.fulfilmentStatus === 'Packed');
 
   return (
-    <div style={{ maxWidth: '820px' }} className="mx-auto px-4 sm:px-8 py-12 space-y-8">
+    <div style={{ maxWidth: '820px' }} className="relative z-10 mx-auto px-4 sm:px-8 py-12 space-y-8">
       <div className="space-y-2">
         <h1 style={{ fontFamily: bundle.theme.fontHeading }} className="text-3xl sm:text-4xl text-white">
           {t('tracking.title', 'Track Your Order')}
@@ -97,13 +132,12 @@ export function OrderTrackingPage() {
         </p>
       </div>
 
-      <form onSubmit={handleLookup} className="border border-[#27272A] bg-[#0B0B0D] p-6 grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+      <form onSubmit={handleLookup} noValidate className="border border-[#27272A] bg-[#0B0B0D] p-6 grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
         <div className="space-y-1.5">
           <label htmlFor="trk-num" className="block text-xs text-[#D4D4D8]">Order Number</label>
           <input
             id="trk-num"
             type="text"
-            required
             placeholder="ETH-1001"
             value={orderNumber}
             onChange={(e) => setOrderNumber(e.target.value)}
@@ -115,7 +149,7 @@ export function OrderTrackingPage() {
           <input
             id="trk-phone"
             type="tel"
-            required
+            maxLength={22}
             placeholder="03XX-XXXXXXX"
             value={phone}
             onChange={(e) => setPhone(e.target.value)}

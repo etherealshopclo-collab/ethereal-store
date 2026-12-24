@@ -199,7 +199,7 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
               type="button"
               onClick={() => setMenuOpen(true)}
               aria-label="Open menu"
-              className="p-2 -ml-2 text-[#E4E4E7] hover:text-white"
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center -ml-2 text-[#E4E4E7] hover:text-white cursor-pointer"
             >
               <Menu className="w-5 h-5" aria-hidden="true" />
             </button>
@@ -236,13 +236,13 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
           </Link>
 
           {/* Right Zone: Search, Cart + count, Menu Drawer toggle */}
-          <div className="flex items-center gap-3 sm:gap-5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-4 shrink-0">
             {bundle.header.showSearchIcon && (
               <button
                 type="button"
                 onClick={() => setSearchOpen((v) => !v)}
                 aria-label="Search products"
-                className="p-1.5 text-[#E4E4E7] hover:text-white transition-colors cursor-pointer"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center text-[#E4E4E7] hover:text-white transition-colors cursor-pointer"
               >
                 <Search className="w-[18px] h-[18px]" aria-hidden="true" />
               </button>
@@ -252,7 +252,7 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
               <Link
                 to="/cart"
                 aria-label={`Shopping cart with ${cartCount} items`}
-                className="inline-flex items-center gap-1.5 p-1.5 text-[#E4E4E7] hover:text-white transition-colors"
+                className="inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] px-2 text-[#E4E4E7] hover:text-white transition-colors"
               >
                 <ShoppingCart className="w-[18px] h-[18px]" aria-hidden="true" />
                 <span className="text-sm tabular-nums">{cartCount}</span>
