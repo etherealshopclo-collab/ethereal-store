@@ -21,27 +21,27 @@ import { createAdminRoutes } from './routes/admin.js';
 
 import { SEED_MEDIA_SPECS } from './seed-assets.js';
 
+function resolveAllowedOrigin(env: Env, origin: string | undefined): string {
+  const allowed = (env.ALLOWED_ORIGINS || 'http://localhost:3000')
+    .split(',')
+    .map((s) => s.trim().replace(/\/$/, ''))
+    .filter(Boolean);
+  const isProd = env.APP_ENV === 'production';
+
+  if (!origin) return allowed[0] || '';
+  const normalized = origin.trim().replace(/\/$/, '');
+  if (allowed.includes(normalized)) {
+    return origin;
+  }
+  // Only allow AI Studio dev preview origins in non-production environments
+  if (!isProd && (normalized.endsWith('.run.app') || normalized.startsWith('http://localhost:') || normalized.startsWith('http://127.0.0.1:'))) {
+    return origin;
+  }
+  return '';
+}
+
 export function createApiApp() {
   const app = new Hono<{ Bindings: Env }>();
-
-  const resolveAllowedOrigin = (env: Env, origin: string | undefined): string => {
-    const allowed = (env.ALLOWED_ORIGINS || 'http://localhost:3000')
-      .split(',')
-      .map((s) => s.trim().replace(/\/$/, ''))
-      .filter(Boolean);
-    const isProd = env.APP_ENV === 'production';
-
-    if (!origin) return allowed[0] || '';
-    const normalized = origin.trim().replace(/\/$/, '');
-    if (allowed.includes(normalized)) {
-      return origin;
-    }
-    // Only allow AI Studio dev preview origins in non-production environments
-    if (!isProd && (normalized.endsWith('.run.app') || normalized.startsWith('http://localhost:') || normalized.startsWith('http://127.0.0.1:'))) {
-      return origin;
-    }
-    return '';
-  };
 
   app.use('*', async (c, next) => {
     const corsMiddleware = cors({
@@ -241,8 +241,24 @@ ${urls.map((u) => `  <url><loc>${escapeXml(`${origin}${u}`)}</loc></url>`).join(
 const app = createApiApp();
 
 export default {
-  fetch(request: Request, env: Env, ctx: ExecutionContext) {
-    return app.fetch(request, env, ctx);
+  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    try {
+      return await app.fetch(request, env, ctx);
+    } catch (err) {
+      console.error('[ethereal-api] Fatal fetch error:', err);
+      const headers = new Headers({
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      });
+      const allowedOrigin = resolveAllowedOrigin(env, request.headers.get('Origin') ?? undefined);
+      if (allowedOrigin) {
+        headers.set('Access-Control-Allow-Origin', allowedOrigin);
+        headers.set('Access-Control-Allow-Credentials', 'true');
+        headers.set('Vary', 'Origin');
+      }
+      const message = env.APP_ENV === 'production' ? 'Internal server error.' : err instanceof Error ? err.message : 'Internal server error.';
+      return new Response(JSON.stringify({ error: message }), { status: 500, headers });
+    }
   },
   async scheduled(_controller: ScheduledController, env: Env, _ctx: ExecutionContext) {
     // 1. Run exact 30-day retention purge from received_at (with hold exemptions)

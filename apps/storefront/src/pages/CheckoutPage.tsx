@@ -241,7 +241,6 @@ export function CheckoutPage() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Idempotency-Key': idempotencyKey,
         },
         body: JSON.stringify({
           idempotencyKey,
@@ -281,10 +280,11 @@ export function CheckoutPage() {
         state: { order: data.order },
       });
     } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
       setSubmitError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to submit order right now. Please try again.'
+        /failed to fetch|networkerror/i.test(msg)
+          ? 'Unable to reach the order server right now. Please check your connection and try again.'
+          : msg || 'Unable to submit order right now. Please try again.'
       );
     } finally {
       setSubmitting(false);
