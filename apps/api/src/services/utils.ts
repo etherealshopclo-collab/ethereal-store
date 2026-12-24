@@ -1,3 +1,4 @@
+import { normalizePakistaniPhone } from '@ethereal/shared';
 import type { Env } from '../types.js';
 
 const encoder = new TextEncoder();
@@ -193,11 +194,7 @@ export async function verifyTotp(secretBase32: string, token: string, windowStep
 }
 
 export function normalizePhone(phone: string): string {
-  const digits = phone.replace(/[^0-9]/g, '');
-  if (digits.startsWith('92') && digits.length === 12) {
-    return `0${digits.slice(2)}`;
-  }
-  return digits;
+  return normalizePakistaniPhone(phone);
 }
 
 export function slugify(input: string): string {
@@ -246,15 +243,93 @@ export function detectImageMimeFromMagicBytes(
     }
   }
   if (allowSvg && bytes.length > 10) {
-    const head = decoder.decode(bytes.slice(0, 512)).trimStart();
-    if (
-      (head.startsWith('<svg') || head.startsWith('<?xml')) &&
-      !head.toLowerCase().includes('<script') &&
-      !head.toLowerCase().includes('onload=') &&
-      !head.toLowerCase().includes('onerror=')
-    ) {
-      return 'image/svg+xml';
+    const fullText = decoder.decode(bytes);
+    const trimmed = fullText.trimStart();
+    if (trimmed.startsWith('<svg') || trimmed.startsWith('<?xml')) {
+      const lower = fullText.toLowerCase();
+      const hasUnsafeTag = /<\s*(script|foreignobject|iframe|embed|object|applet|base|meta|link)\b/.test(lower);
+      const hasEventHandler = /\bon[a-z]+\s*=/.test(lower);
+      const hasUnsafeUri = /(?:xlink:)?href\s*=\s*["']?\s*(?:javascript|data\s*:\s*text\/html|vbscript):/.test(lower);
+      if (!hasUnsafeTag && !hasEventHandler && !hasUnsafeUri) {
+        return 'image/svg+xml';
+      }
     }
+  }
+  return null;
+}
+
+export function parseImageDimensions(
+  bytes: Uint8Array,
+  mime: 'image/png' | 'image/jpeg' | 'image/webp'
+): { width: number; height: number } | null {
+  try {
+    if (mime === 'image/png' && bytes.length >= 24) {
+      // IHDR starts at byte 12 ('IHDR'), width at 16, height at 20 (big-endian uint32)
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const width = view.getUint32(16, false);
+      const height = view.getUint32(20, false);
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+
+    if (mime === 'image/webp' && bytes.length >= 30) {
+      const chunkTag = decoder.decode(bytes.slice(12, 16));
+      if (chunkTag === 'VP8X' && bytes.length >= 30) {
+        const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+        const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      if (chunkTag === 'VP8L' && bytes.length >= 25 && bytes[20] === 0x2f) {
+        const b1 = bytes[21];
+        const b2 = bytes[22];
+        const b3 = bytes[23];
+        const b4 = bytes[24];
+        const width = 1 + (((b2 & 0x3f) << 8) | b1);
+        const height = 1 + (((b4 & 0x0f) << 10) | (b3 << 2) | ((b2 & 0xc0) >> 6));
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      if (chunkTag === 'VP8 ' && bytes.length >= 30 && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a) {
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const width = view.getUint16(26, true) & 0x3fff;
+        const height = view.getUint16(28, true) & 0x3fff;
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      return null;
+    }
+
+    if (mime === 'image/jpeg' && bytes.length >= 4) {
+      let offset = 2;
+      while (offset + 9 < bytes.length) {
+        if (bytes[offset] !== 0xff) {
+          offset += 1;
+          continue;
+        }
+        const marker = bytes[offset + 1];
+        offset += 2;
+        if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+          continue;
+        }
+        if (offset + 2 > bytes.length) break;
+        const segLen = (bytes[offset] << 8) | bytes[offset + 1];
+        if (segLen < 2 || offset + segLen > bytes.length) break;
+        // SOF0..SOF3, SOF5..SOF7, SOF9..SOF11, SOF13..SOF15
+        if (
+          (marker >= 0xc0 && marker <= 0xc3) ||
+          (marker >= 0xc5 && marker <= 0xc7) ||
+          (marker >= 0xc9 && marker <= 0xcb) ||
+          (marker >= 0xcd && marker <= 0xcf)
+        ) {
+          if (offset + 7 <= bytes.length) {
+            const height = (bytes[offset + 3] << 8) | bytes[offset + 4];
+            const width = (bytes[offset + 5] << 8) | bytes[offset + 6];
+            return width > 0 && height > 0 ? { width, height } : null;
+          }
+          break;
+        }
+        offset += segLen;
+      }
+    }
+  } catch {
+    return null;
   }
   return null;
 }
@@ -285,10 +360,23 @@ export async function recordAuditLog(
     .run();
 }
 
+const MAX_MEMORY_RATE_BUCKETS = 5000;
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function pruneMemoryBuckets(now: number): void {
+  if (rateBuckets.size < MAX_MEMORY_RATE_BUCKETS) return;
+  for (const [k, v] of rateBuckets.entries()) {
+    if (v.resetAt <= now) rateBuckets.delete(k);
+  }
+  if (rateBuckets.size >= MAX_MEMORY_RATE_BUCKETS) {
+    const keys = Array.from(rateBuckets.keys()).slice(0, Math.floor(MAX_MEMORY_RATE_BUCKETS / 4));
+    for (const k of keys) rateBuckets.delete(k);
+  }
+}
 
 export function checkRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
   const now = Date.now();
+  pruneMemoryBuckets(now);
   const entry = rateBuckets.get(key);
   if (!entry || entry.resetAt <= now) {
     rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
@@ -299,6 +387,53 @@ export function checkRateLimit(key: string, maxRequests: number, windowMs: numbe
   }
   entry.count += 1;
   return true;
+}
+
+export async function checkPersistentRateLimit(
+  db: D1Database,
+  key: string,
+  maxRequests: number,
+  windowSeconds: number
+): Promise<boolean> {
+  const now = Date.now();
+  const windowMs = Math.max(1000, windowSeconds * 1000);
+  const nextReset = now + windowMs;
+
+  try {
+    // Opportunistic low-frequency cleanup of expired buckets (~2% of writes)
+    if (Math.random() < 0.02) {
+      await db.prepare(`DELETE FROM rate_limits WHERE reset_at <= ?`).bind(now).run().catch(() => {});
+    }
+
+    const row = await db
+      .prepare(
+        `INSERT INTO rate_limits (bucket_key, count, reset_at)
+         VALUES (?, 1, ?)
+         ON CONFLICT(bucket_key) DO UPDATE SET
+           count = CASE WHEN rate_limits.reset_at <= ? THEN 1 ELSE rate_limits.count + 1 END,
+           reset_at = CASE WHEN rate_limits.reset_at <= ? THEN ? ELSE rate_limits.reset_at END
+         RETURNING count, reset_at`
+      )
+      .bind(key, nextReset, now, now, nextReset)
+      .first<{ count: number; reset_at: number }>();
+
+    if (!row) {
+      return checkRateLimit(key, maxRequests, windowMs);
+    }
+    return Number(row.count) <= maxRequests;
+  } catch {
+    // Graceful fallback while migration 0003 is not yet applied
+    return checkRateLimit(key, maxRequests, windowMs);
+  }
+}
+
+export async function pruneExpiredRateLimits(db: D1Database): Promise<number> {
+  try {
+    const res = await db.prepare(`DELETE FROM rate_limits WHERE reset_at <= ?`).bind(Date.now()).run();
+    return Number(res.meta?.changes ?? 0);
+  } catch {
+    return 0;
+  }
 }
 
 export function resetRateLimitsForTest(): void {

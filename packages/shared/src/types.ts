@@ -338,6 +338,24 @@ export interface NtfySettings {
   priority: NtfyPriority;
 }
 
+export interface OrderLimitsSettings {
+  maxQtyPerVariant: number;
+  maxTotalUnitsPerOrder: number;
+  maxCodOrderPaisa: number;
+  maxPendingCodOrdersPerPhone: number;
+  repeatOrderCooldownMinutes: number;
+  turnstileEnabled: boolean;
+  turnstileSiteKey: string;
+}
+
+export interface PublicOrderLimits {
+  maxQtyPerVariant: number;
+  maxTotalUnitsPerOrder: number;
+  maxCodOrderPaisa: number;
+  turnstileEnabled: boolean;
+  turnstileSiteKey: string;
+}
+
 export interface SiteBundle {
   versionId: string;
   versionNumber: number;
@@ -354,6 +372,7 @@ export interface SiteBundle {
   shippingZones: ShippingZone[];
   paymentMethods: PaymentMethodConfig[];
   ntfy?: NtfySettings;
+  orderLimits?: OrderLimitsSettings;
   storeMeta: {
     brandName: string;
     instagramHandle: string;
@@ -391,6 +410,38 @@ export interface CheckoutPayload {
   couponCode?: string;
   acceptedNoReturnsPolicy: boolean;
   items: CartItemInput[];
+  // Anti-bot fields (optional for backward compatibility)
+  website?: string;
+  formStartedAt?: number;
+  turnstileToken?: string;
+}
+
+export interface TrackedOrderRecord {
+  orderNumber: string;
+  customerLabel: string;
+  city: string;
+  province: string;
+  fulfilmentStatus: OrderFulfilmentStatus;
+  paymentMethod: PaymentMethodType;
+  paymentStatus: PaymentStatus;
+  subtotalPaisa: number;
+  discountPaisa: number;
+  deliveryPaisa: number;
+  totalPaisa: number;
+  courierName: string | null;
+  trackingNumber: string | null;
+  cancellationReason: string | null;
+  receivedAt: string;
+  retentionEligibleAt: string;
+  deliveredAt: string | null;
+  items: Array<{
+    id: string;
+    productName: string;
+    variantSize: string;
+    variantColor: string | null;
+    quantity: number;
+    lineTotalPaisa: number;
+  }>;
 }
 
 export interface OrderItem {
@@ -465,6 +516,7 @@ export interface Coupon {
   discountValue: number;
   minSpendPaisa: number;
   maxUses: number | null;
+  perCustomerLimit?: number | null;
   usedCount: number;
   expiresAt: string | null;
   isActive: boolean;

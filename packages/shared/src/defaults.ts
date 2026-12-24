@@ -4,6 +4,7 @@ import type {
   FooterConfig,
   HeaderConfig,
   NtfySettings,
+  OrderLimitsSettings,
   PaymentMethodConfig,
   ShippingZone,
   StorefrontPage,
@@ -290,6 +291,16 @@ export const DEFAULT_NTFY_SETTINGS: NtfySettings = {
   notifyOnNewOrder: true,
   notifyOnCustomerCancel: true,
   priority: 'high',
+};
+
+export const DEFAULT_ORDER_LIMITS: OrderLimitsSettings = {
+  maxQtyPerVariant: 5,
+  maxTotalUnitsPerOrder: 10,
+  maxCodOrderPaisa: 1_500_000, // Rs. 15,000
+  maxPendingCodOrdersPerPhone: 2,
+  repeatOrderCooldownMinutes: 10,
+  turnstileEnabled: false,
+  turnstileSiteKey: '',
 };
 
 export const DEFAULT_PAGES: StorefrontPage[] = [

@@ -39,6 +39,8 @@ export interface Env {
   NTFY_SERVER_URL?: string;
   NTFY_TOPIC?: string;
   NTFY_TOKEN?: string;
+  // Optional Cloudflare Turnstile secret (gracefully skipped if unset)
+  TURNSTILE_SECRET_KEY?: string;
   // Local dev/test parity stores (filesystem-backed in dev-server.ts or memory-backed in tests; unused in Cloudflare Workers)
   LOCAL_MEDIA_STORE?: LocalObjectStore;
   LOCAL_B2_STORE?: LocalObjectStore;

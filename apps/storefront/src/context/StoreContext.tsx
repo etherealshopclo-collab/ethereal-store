@@ -12,11 +12,14 @@ import {
   DEFAULT_FEATURE_FLAGS,
   DEFAULT_FOOTER_CONFIG,
   DEFAULT_HEADER_CONFIG,
+  DEFAULT_ORDER_LIMITS,
   DEFAULT_PAGES,
   DEFAULT_PAYMENT_METHODS,
   DEFAULT_SHIPPING_ZONES,
   DEFAULT_THEME_TOKENS,
+  toPublicOrderLimits,
   type Product,
+  type PublicOrderLimits,
   type SiteBundle,
 } from '@ethereal/shared';
 
@@ -44,6 +47,7 @@ interface StoreContextValue {
   bundle: SiteBundle;
   products: Product[];
   categories: StoreCategory[];
+  orderLimits: PublicOrderLimits;
   loading: boolean;
   error: string | null;
   isPreviewMode: boolean;
@@ -95,7 +99,40 @@ interface StoreCachePayload {
   bundle: SiteBundle;
   products: Product[];
   categories?: StoreCategory[];
+  orderLimits?: PublicOrderLimits;
   cachedAt: number;
+}
+
+function sanitizeStoredCart(raw: unknown, limits: PublicOrderLimits): StoredCartItem[] {
+  if (!Array.isArray(raw)) return [];
+  const result: StoredCartItem[] = [];
+  let runningUnits = 0;
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Partial<StoredCartItem>;
+    if (!item.productId || !item.variantId || typeof item.name !== 'string') continue;
+    const unitPrice = Number(item.unitPricePaisa);
+    if (!Number.isFinite(unitPrice) || unitPrice < 0) continue;
+    const rawQty = Number(item.quantity);
+    if (!Number.isFinite(rawQty) || rawQty < 1) continue;
+    const remainingOrderUnits = limits.maxTotalUnitsPerOrder - runningUnits;
+    if (remainingOrderUnits <= 0) break;
+    const qty = Math.min(Math.floor(rawQty), limits.maxQtyPerVariant, remainingOrderUnits);
+    if (qty < 1) continue;
+    runningUnits += qty;
+    result.push({
+      productId: String(item.productId),
+      variantId: String(item.variantId),
+      size: String(item.size || ''),
+      color: item.color ? String(item.color) : null,
+      name: item.name,
+      slug: String(item.slug || item.productId),
+      unitPricePaisa: Math.round(unitPrice),
+      imageUrl: typeof item.imageUrl === 'string' ? item.imageUrl : '',
+      quantity: qty,
+    });
+  }
+  return result;
 }
 
 function readStoreCache(): StoreCachePayload | null {
@@ -156,13 +193,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [bundle, setBundle] = useState<SiteBundle>(initialCache?.bundle ?? FALLBACK_BUNDLE);
   const [products, setProducts] = useState<Product[]>(initialCache?.products ?? []);
   const [categories, setCategories] = useState<StoreCategory[]>(initialCache?.categories ?? []);
+  const [orderLimits, setOrderLimits] = useState<PublicOrderLimits>(
+    initialCache?.orderLimits ?? toPublicOrderLimits(DEFAULT_ORDER_LIMITS)
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [cart, setCart] = useState<StoredCartItem[]>(() => {
     try {
       const raw = localStorage.getItem(CART_STORAGE_KEY);
-      return raw ? (JSON.parse(raw) as StoredCartItem[]) : [];
+      if (!raw) return [];
+      return sanitizeStoredCart(
+        JSON.parse(raw),
+        initialCache?.orderLimits ?? toPublicOrderLimits(DEFAULT_ORDER_LIMITS)
+      );
     } catch {
       return [];
     }
@@ -197,11 +241,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         bundle: SiteBundle;
         products: Product[];
         categories?: StoreCategory[];
+        orderLimits?: PublicOrderLimits;
       };
       if (data.bundle) setBundle(data.bundle);
       if (Array.isArray(data.products)) setProducts(data.products);
       const nextCategories = Array.isArray(data.categories) ? data.categories : [];
       setCategories(nextCategories);
+      if (data.orderLimits && typeof data.orderLimits === 'object') {
+        const nextLimits = {
+          ...toPublicOrderLimits(DEFAULT_ORDER_LIMITS),
+          ...data.orderLimits,
+        };
+        setOrderLimits(nextLimits);
+        setCart((prev) => sanitizeStoredCart(prev, nextLimits));
+      }
       if (!isPreviewMode && data.bundle && Array.isArray(data.products)) {
         writeStoreCache(data.bundle, data.products, nextCategories);
       }
@@ -247,51 +300,87 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     root.style.setProperty('--eth-font-button', th.fontButton);
   }, [bundle.theme]);
 
-  const addToCart = useCallback((product: Product, variantId: string, quantity = 1) => {
-    const variant = product.variants.find((v) => v.id === variantId) ?? product.variants[0];
-    if (!variant || variant.stock <= 0) return;
-    const unitPrice =
-      product.salePricePaisa !== null && product.salePricePaisa < product.pricePaisa
-        ? product.salePricePaisa
-        : product.pricePaisa;
-    const primaryImage = product.images[0]?.url || '';
+  const addToCart = useCallback(
+    (product: Product, variantId: string, quantity = 1) => {
+      const variant = product.variants.find((v) => v.id === variantId) ?? product.variants[0];
+      if (!variant || variant.stock <= 0) return;
+      const unitPrice =
+        product.salePricePaisa !== null && product.salePricePaisa < product.pricePaisa
+          ? product.salePricePaisa
+          : product.pricePaisa;
+      const primaryImage = product.images[0]?.url || '';
+      const addQty = Math.max(1, Math.floor(Number.isFinite(quantity) ? quantity : 1));
+      const variantCap = Math.min(variant.stock, orderLimits.maxQtyPerVariant);
 
-    setCart((prev) => {
-      const existing = prev.find((item) => item.variantId === variant.id);
-      const nextQty = Math.min(variant.stock, (existing?.quantity ?? 0) + Math.max(1, quantity));
-      if (existing) {
-        return prev.map((item) =>
-          item.variantId === variant.id
-            ? { ...item, quantity: nextQty, unitPricePaisa: unitPrice, imageUrl: primaryImage }
-            : item
+      setCart((prev) => {
+        const existing = prev.find((item) => item.variantId === variant.id);
+        const currentTotal = prev.reduce((sum, item) => sum + item.quantity, 0);
+        const otherTotal = currentTotal - (existing?.quantity ?? 0);
+        const maxForThisVariant = Math.max(
+          0,
+          Math.min(variantCap, orderLimits.maxTotalUnitsPerOrder - otherTotal)
         );
-      }
-      return [
-        ...prev,
-        {
-          productId: product.id,
-          variantId: variant.id,
-          size: variant.size,
-          color: variant.color,
-          name: product.name,
-          slug: product.slug,
-          unitPricePaisa: unitPrice,
-          imageUrl: primaryImage,
-          quantity: Math.min(variant.stock, Math.max(1, quantity)),
-        },
-      ];
-    });
-  }, []);
+        if (maxForThisVariant <= 0) return prev;
+        const nextQty = Math.min(maxForThisVariant, (existing?.quantity ?? 0) + addQty);
+        if (existing) {
+          return prev.map((item) =>
+            item.variantId === variant.id
+              ? { ...item, quantity: nextQty, unitPricePaisa: unitPrice, imageUrl: primaryImage }
+              : item
+          );
+        }
+        return [
+          ...prev,
+          {
+            productId: product.id,
+            variantId: variant.id,
+            size: variant.size,
+            color: variant.color,
+            name: product.name,
+            slug: product.slug,
+            unitPricePaisa: unitPrice,
+            imageUrl: primaryImage,
+            quantity: nextQty,
+          },
+        ];
+      });
+    },
+    [orderLimits.maxQtyPerVariant, orderLimits.maxTotalUnitsPerOrder]
+  );
 
-  const updateCartQty = useCallback((variantId: string, delta: number) => {
-    setCart((prev) =>
-      prev
-        .map((item) =>
-          item.variantId === variantId ? { ...item, quantity: item.quantity + delta } : item
-        )
-        .filter((item) => item.quantity > 0)
-    );
-  }, []);
+  const updateCartQty = useCallback(
+    (variantId: string, delta: number) => {
+      const step = Math.trunc(Number.isFinite(delta) ? delta : 0);
+      if (step === 0) return;
+      setCart((prev) => {
+        const target = prev.find((item) => item.variantId === variantId);
+        if (!target) return prev;
+        if (step < 0) {
+          return prev
+            .map((item) =>
+              item.variantId === variantId ? { ...item, quantity: item.quantity + step } : item
+            )
+            .filter((item) => item.quantity > 0);
+        }
+        const matchedProduct = products.find((p) => p.id === target.productId);
+        const matchedVariant = matchedProduct?.variants.find((v) => v.id === variantId);
+        const stockCap = matchedVariant ? matchedVariant.stock : orderLimits.maxQtyPerVariant;
+        const otherTotal = prev.reduce(
+          (sum, item) => (item.variantId === variantId ? sum : sum + item.quantity),
+          0
+        );
+        const maxAllowed = Math.max(
+          target.quantity,
+          Math.min(stockCap, orderLimits.maxQtyPerVariant, orderLimits.maxTotalUnitsPerOrder - otherTotal)
+        );
+        const nextQty = Math.min(maxAllowed, target.quantity + step);
+        return prev.map((item) =>
+          item.variantId === variantId ? { ...item, quantity: nextQty } : item
+        );
+      });
+    },
+    [products, orderLimits.maxQtyPerVariant, orderLimits.maxTotalUnitsPerOrder]
+  );
 
   const removeFromCart = useCallback((variantId: string) => {
     setCart((prev) => prev.filter((item) => item.variantId !== variantId));
@@ -331,6 +420,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         bundle,
         products,
         categories,
+        orderLimits,
         loading,
         error,
         isPreviewMode,

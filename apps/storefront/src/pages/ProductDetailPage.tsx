@@ -8,7 +8,7 @@ import { MediaImage } from '../components/MediaImage';
 export function ProductDetailPage() {
   const { slug } = useParams<{ slug: string }>();
   const navigate = useNavigate();
-  const { bundle, products, loading, addToCart, resolveMediaUrl, t } = useStore();
+  const { bundle, products, loading, cart, cartCount, orderLimits, addToCart, resolveMediaUrl, t } = useStore();
 
   const product = products.find((p) => p.slug === slug || p.id === slug);
   const pdpPage =
@@ -133,9 +133,21 @@ export function ProductDetailPage() {
 
   const activeVariant =
     product.variants.find((v) => v.id === selectedVariantId) ?? product.variants[0];
-  const maxAvailable = activeVariant?.stock ?? 0;
+  const existingVariantQty = activeVariant
+    ? cart.find((item) => item.variantId === activeVariant.id)?.quantity ?? 0
+    : 0;
+  const maxStock = activeVariant?.stock ?? 0;
+  const maxAvailable = Math.max(
+    0,
+    Math.min(
+      maxStock - existingVariantQty,
+      orderLimits.maxQtyPerVariant - existingVariantQty,
+      orderLimits.maxTotalUnitsPerOrder - cartCount
+    )
+  );
   const totalProductStock = product.variants.reduce((sum, v) => sum + (v.isActive ? v.stock : 0), 0);
-  const isVariantSoldOut = !activeVariant || maxAvailable <= 0;
+  const isVariantSoldOut = !activeVariant || maxStock <= 0;
+  const isOrderLimitReached = !isVariantSoldOut && maxAvailable <= 0;
   const unitPrice = effectiveUnitPricePaisa(product.pricePaisa, product.salePricePaisa);
   const hasDiscount =
     product.salePricePaisa !== null && product.salePricePaisa < product.pricePaisa;
@@ -161,15 +173,18 @@ export function ProductDetailPage() {
   const specIcons = [Shirt, Layers, Gem, ShieldCheck];
 
   const handleAdd = () => {
-    if (isVariantSoldOut || !activeVariant) return;
+    if (isVariantSoldOut || isOrderLimitReached || !activeVariant) return;
     addToCart(product, activeVariant.id, qty);
+    setQty(1);
     setAddedBanner(true);
     window.setTimeout(() => setAddedBanner(false), 1600);
   };
 
   const handleBuyNow = () => {
     if (isVariantSoldOut || !activeVariant) return;
-    addToCart(product, activeVariant.id, qty);
+    if (!isOrderLimitReached) {
+      addToCart(product, activeVariant.id, qty);
+    }
     navigate('/checkout');
   };
 
@@ -378,8 +393,8 @@ export function ProductDetailPage() {
                     <button
                       type="button"
                       aria-label="Increase quantity"
-                      disabled={qty >= maxAvailable || isVariantSoldOut}
-                      onClick={() => setQty((q) => Math.min(maxAvailable, q + 1))}
+                      disabled={qty >= maxAvailable || isVariantSoldOut || isOrderLimitReached}
+                      onClick={() => setQty((q) => Math.min(Math.max(1, maxAvailable), q + 1))}
                       className="w-10 h-10 flex items-center justify-center text-[#D4D4D8] hover:text-white disabled:opacity-40 cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -389,12 +404,19 @@ export function ProductDetailPage() {
                     <span className="text-xs text-[#71717A] tabular-nums">
                       {isVariantSoldOut
                         ? 'Out of stock'
-                        : activeVariant.stock <= activeVariant.lowStockThreshold
-                          ? `Only ${activeVariant.stock} left`
-                          : 'In stock'}
+                        : isOrderLimitReached
+                          ? `Limit reached (max ${orderLimits.maxQtyPerVariant}/size, ${orderLimits.maxTotalUnitsPerOrder}/order)`
+                          : activeVariant.stock <= activeVariant.lowStockThreshold
+                            ? `Only ${activeVariant.stock} left`
+                            : 'In stock'}
                     </span>
                   )}
                 </div>
+                {!isVariantSoldOut && (
+                  <p className="text-[11px] text-[#71717A]">
+                    Max {orderLimits.maxQtyPerVariant} per size · Max {orderLimits.maxTotalUnitsPerOrder} pieces per order.
+                  </p>
+                )}
               </div>
             </div>
 

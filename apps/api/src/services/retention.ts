@@ -4,7 +4,7 @@ import {
   nowUtcIso,
 } from '@ethereal/shared';
 import type { Env } from '../types.js';
-import { randomHex } from './utils.js';
+import { pruneExpiredRateLimits, randomHex } from './utils.js';
 import { deletePrivateObjectAllVersions } from './b2-s3.js';
 
 export interface RetentionPreviewOrder {
@@ -215,6 +215,14 @@ export async function runRetentionEngine(
       }
     }
 
+    if (!options.dryRun) {
+      // Sweep unattached payment proofs older than 24h (orphan B2 upload cleanup)
+      const orphanSwept = await sweepOrphanPaymentProofs(env, startedAt);
+      deletedStorageCount += orphanSwept;
+      // Prune expired rate-limit buckets so the table stays compact
+      await pruneExpiredRateLimits(env.DB);
+    }
+
     const completedAt = nowUtcIso();
     await env.DB.prepare(
       `INSERT INTO retention_runs (
@@ -329,4 +337,30 @@ export async function replayPurgeManifest(env: Env): Promise<{ replayedCount: nu
   }
 
   return { replayedCount, cleanedStorageCount };
+}
+
+export async function sweepOrphanPaymentProofs(env: Env, nowIso = nowUtcIso()): Promise<number> {
+  const cutoffIso = new Date(Date.parse(nowIso) - 24 * 3600 * 1000).toISOString();
+  const { results: orphans } = await env.DB.prepare(
+    `SELECT ma.id, COALESCE(ma.storage_key, ma.r2_key) AS storage_key
+     FROM media_assets ma
+     WHERE (ma.storage_key LIKE 'proofs/%' OR ma.r2_key LIKE 'proofs/%')
+       AND ma.created_at < ?
+       AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.payment_proof_media_id = ma.id)
+     LIMIT 100`
+  )
+    .bind(cutoffIso)
+    .all<{ id: string; storage_key: string }>();
+
+  let swept = 0;
+  for (const row of orphans) {
+    try {
+      await deletePrivateObjectAllVersions(env, row.storage_key);
+      await env.DB.prepare(`DELETE FROM media_assets WHERE id = ?`).bind(row.id).run();
+      swept += 1;
+    } catch {
+      // Leave DB row intact if storage deletion fails so next sweep retries
+    }
+  }
+  return swept;
 }

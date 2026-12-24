@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Download, FileText, Lock, MessageCircle, ShieldAlert, Trash2 } from 'lucide-react';
+import { AlertTriangle, Ban, Download, FileText, Lock, MessageCircle, ShieldAlert, Trash2 } from 'lucide-react';
 import {
   formatKarachiDateTime,
   formatPKR,
@@ -68,6 +68,8 @@ export function OrdersAndCustomers({
   const [trackingNumber, setTrackingNumber] = useState('');
   const [cancelReason, setCancelReason] = useState('');
   const [payReason, setPayReason] = useState('');
+  const [confirmBlockPhone, setConfirmBlockPhone] = useState<{ phone: string; orderNumber: string } | null>(null);
+  const [blockingPhone, setBlockingPhone] = useState(false);
   const [holdType, setHoldType] = useState<'pending_payment' | 'pending_refund' | 'dispute' | 'fraud_review' | 'legal_accounting'>('dispute');
   const [holdReason, setHoldReason] = useState('');
   const [correctionDiscountPkr, setCorrectionDiscountPkr] = useState('');
@@ -635,6 +637,18 @@ export function OrdersAndCustomers({
                 </div>
               </div>
 
+              {(() => {
+                const totalUnits = selectedOrder.items.reduce((sum, item) => sum + Number(item.quantity || 0), 0);
+                return totalUnits >= 5 ? (
+                  <div className="border border-[#EF4444]/50 bg-[#EF4444]/10 p-3 text-xs text-[#FCA5A5] flex items-start gap-2">
+                    <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>
+                      High-quantity order risk: <strong>{totalUnits} total units</strong>. Confirm by phone/WhatsApp before dispatching COD.
+                    </span>
+                  </div>
+                ) : null;
+              })()}
+
               {selectedOrder.duplicateWarning && (
                 <div className="border border-[#EAB308]/50 bg-[#EAB308]/10 p-3 text-xs text-[#FDE047] flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -643,12 +657,30 @@ export function OrdersAndCustomers({
               )}
 
               <div className="text-xs space-y-1 text-[#D4D4D8]">
-                <p>
-                  <strong className="text-white">
-                    {selectedOrder.firstName} {selectedOrder.lastName}
-                  </strong>{' '}
-                  · {selectedOrder.phone}
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p>
+                    <strong className="text-white">
+                      {selectedOrder.firstName} {selectedOrder.lastName}
+                    </strong>{' '}
+                    · {selectedOrder.phone}
+                  </p>
+                  {(isOwner || user.role === 'Admin') && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfirmBlockPhone({
+                          phone: selectedOrder.phone,
+                          orderNumber: selectedOrder.orderNumber,
+                        })
+                      }
+                      className="px-2 py-1 border border-[#7F1D1D] text-[11px] text-[#FCA5A5] hover:bg-[#2A0E0E] inline-flex items-center gap-1 cursor-pointer"
+                      title="Block this phone number from future orders"
+                    >
+                      <Ban className="w-3 h-3" />
+                      <span>Block Phone</span>
+                    </button>
+                  )}
+                </div>
                 <p>
                   {selectedOrder.addressLine1}
                   {selectedOrder.addressLine2 ? `, ${selectedOrder.addressLine2}` : ''} — {selectedOrder.city},{' '}
@@ -1022,6 +1054,38 @@ export function OrdersAndCustomers({
         onCancel={() => setConfirmDeleteOrder(null)}
         onConfirm={() => {
           if (confirmDeleteOrder) void deleteOrder(confirmDeleteOrder);
+        }}
+      />
+
+      <ConfirmModal
+        open={Boolean(confirmBlockPhone)}
+        title={`Block phone ${confirmBlockPhone?.phone || ''}?`}
+        description={`Future orders from ${confirmBlockPhone?.phone || ''} will be rejected automatically. You can unblock it later in 17. Store Settings.`}
+        confirmLabel="Block Phone Number"
+        tone="danger"
+        busy={blockingPhone}
+        onCancel={() => setConfirmBlockPhone(null)}
+        onConfirm={async () => {
+          if (!confirmBlockPhone) return;
+          setBlockingPhone(true);
+          setError(null);
+          try {
+            await adminFetch('/admin/security/blocklist', {
+              method: 'POST',
+              body: JSON.stringify({
+                kind: 'phone',
+                phone: confirmBlockPhone.phone,
+                reason: `Blocked from order ${confirmBlockPhone.orderNumber}`,
+              }),
+            });
+            setFeedback(`Blocked phone ${confirmBlockPhone.phone}.`);
+            setConfirmBlockPhone(null);
+          } catch (e) {
+            setError(e instanceof Error ? e.message : 'Failed to block phone number.');
+            setConfirmBlockPhone(null);
+          } finally {
+            setBlockingPhone(false);
+          }
         }}
       />
     </div>

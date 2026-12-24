@@ -1,10 +1,13 @@
-import type {
-  MediaAsset,
-  Product,
-  ProductImage,
-  ProductReview,
-  ProductVariant,
-  SiteBundle,
+import {
+  DEFAULT_ORDER_LIMITS,
+  normalizeOrderLimits,
+  type MediaAsset,
+  type OrderLimitsSettings,
+  type Product,
+  type ProductImage,
+  type ProductReview,
+  type ProductVariant,
+  type SiteBundle,
 } from '@ethereal/shared';
 import type { Env } from '../types.js';
 
@@ -207,6 +210,9 @@ export async function getSiteBundle(
   if (!row) return null;
   const bundle = JSON.parse(String(row.bundle_json)) as SiteBundle;
   delete bundle.ntfy;
+  if (mode === 'published') {
+    delete bundle.orderLimits;
+  }
   bundle.mediaMap = await getMediaMap(env);
 
   // Sync live feature flags, shipping zones, and payment methods from authoritative D1 tables
@@ -253,4 +259,44 @@ export async function getSiteBundle(
   }
 
   return bundle;
+}
+
+export async function readStoredOrderLimits(env: Env): Promise<OrderLimitsSettings> {
+  try {
+    const row = await env.DB.prepare(
+      `SELECT bundle_json FROM site_versions
+       WHERE status IN ('published', 'draft')
+       ORDER BY CASE status WHEN 'published' THEN 0 ELSE 1 END, version_number DESC
+       LIMIT 1`
+    ).first<{ bundle_json: string }>();
+    if (!row?.bundle_json) return { ...DEFAULT_ORDER_LIMITS };
+    const parsed = JSON.parse(String(row.bundle_json)) as Partial<SiteBundle>;
+    return normalizeOrderLimits(parsed.orderLimits);
+  } catch {
+    return { ...DEFAULT_ORDER_LIMITS };
+  }
+}
+
+export async function saveStoredOrderLimits(env: Env, next: OrderLimitsSettings): Promise<void> {
+  const normalized = normalizeOrderLimits(next);
+  const { results: rows } = await env.DB.prepare(
+    `SELECT id, bundle_json FROM site_versions
+     WHERE id IN (
+       SELECT id FROM (
+         SELECT id FROM site_versions WHERE status = 'published' ORDER BY version_number DESC LIMIT 1
+       )
+       UNION
+       SELECT id FROM (
+         SELECT id FROM site_versions WHERE status = 'draft' ORDER BY version_number DESC LIMIT 1
+       )
+     )`
+  ).all<{ id: string; bundle_json: string }>();
+
+  for (const row of rows) {
+    const parsed = JSON.parse(String(row.bundle_json)) as SiteBundle;
+    parsed.orderLimits = normalized;
+    await env.DB.prepare(`UPDATE site_versions SET bundle_json = ? WHERE id = ?`)
+      .bind(JSON.stringify(parsed), row.id)
+      .run();
+  }
 }

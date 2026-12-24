@@ -1,5 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { formatKarachiDateTime, formatPKR, type OrderRecord } from '@ethereal/shared';
+import {
+  formatKarachiDateTime,
+  formatPKR,
+  validatePakistaniPhone,
+  type TrackedOrderRecord,
+} from '@ethereal/shared';
 import { API_BASE, useStore } from '../context/StoreContext';
 
 export function OrderTrackingPage() {
@@ -8,7 +13,7 @@ export function OrderTrackingPage() {
   const [phone, setPhone] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [order, setOrder] = useState<OrderRecord | null>(null);
+  const [order, setOrder] = useState<TrackedOrderRecord | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelling, setCancelling] = useState(false);
 
@@ -18,19 +23,24 @@ export function OrderTrackingPage() {
 
   const handleLookup = async (e: FormEvent) => {
     e.preventDefault();
-    setLoading(true);
     setError(null);
     setOrder(null);
+    const phoneCheck = validatePakistaniPhone(phone);
+    if (!phoneCheck.ok) {
+      setError(phoneCheck.error || 'Enter a valid Pakistani mobile number.');
+      return;
+    }
+    setLoading(true);
     try {
       const res = await fetch(`${API_BASE}/storefront/orders/track`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           orderNumber: orderNumber.trim(),
-          phone: phone.trim(),
+          phone: phoneCheck.normalized,
         }),
       });
-      const data = (await res.json()) as { order?: OrderRecord; error?: string };
+      const data = (await res.json()) as { order?: TrackedOrderRecord; error?: string };
       if (!res.ok || !data.order) {
         throw new Error(data.error || 'No matching retained order found.');
       }
@@ -44,6 +54,11 @@ export function OrderTrackingPage() {
 
   const handleCancelOrder = async () => {
     if (!order) return;
+    const phoneCheck = validatePakistaniPhone(phone);
+    if (!phoneCheck.ok) {
+      setError(phoneCheck.error || 'Enter a valid Pakistani mobile number.');
+      return;
+    }
     setCancelling(true);
     setError(null);
     try {
@@ -52,11 +67,11 @@ export function OrderTrackingPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           orderNumber: order.orderNumber,
-          phone: phone.trim(),
-          reason: cancelReason.trim() || 'Customer requested cancellation before shipping',
+          phone: phoneCheck.normalized,
+          reason: cancelReason.trim().slice(0, 240) || 'Customer requested cancellation before shipping',
         }),
       });
-      const data = (await res.json()) as { order?: OrderRecord; error?: string };
+      const data = (await res.json()) as { order?: TrackedOrderRecord; error?: string };
       if (!res.ok || !data.order) {
         throw new Error(data.error || 'Cannot cancel this order.');
       }
@@ -130,7 +145,7 @@ export function OrderTrackingPage() {
                 {order.orderNumber}
               </h2>
               <p className="text-xs text-[#A1A1AA]">
-                Placed: {formatKarachiDateTime(order.receivedAt)}
+                Placed: {formatKarachiDateTime(order.receivedAt)} · {order.customerLabel} ({order.city}, {order.province})
               </p>
             </div>
             <div className="text-right text-xs space-y-1">
@@ -199,6 +214,7 @@ export function OrderTrackingPage() {
               <div className="flex flex-col sm:flex-row gap-3">
                 <input
                   type="text"
+                  maxLength={240}
                   value={cancelReason}
                   onChange={(e) => setCancelReason(e.target.value)}
                   placeholder="Optional cancellation reason"

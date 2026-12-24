@@ -8,8 +8,11 @@ import { MediaImage } from '../components/MediaImage';
 export function CartPage() {
   const {
     bundle,
+    products,
     cart,
+    cartCount,
     cartSubtotalPaisa,
+    orderLimits,
     updateCartQty,
     removeFromCart,
     clearCart,
@@ -165,27 +168,38 @@ export function CartPage() {
 
                       <div className="sm:col-span-2 flex sm:justify-center items-center justify-between">
                         <span className="sm:hidden text-xs text-[#A1A1AA]">Quantity</span>
-                        <div className="inline-flex items-center border border-[#3F3F46]">
-                          <button
-                            type="button"
-                            aria-label={`Decrease ${item.name} quantity`}
-                            onClick={() => updateCartQty(item.variantId, -1)}
-                            className="w-8 h-8 flex items-center justify-center text-[#D4D4D8] hover:text-white cursor-pointer"
-                          >
-                            <Minus className="w-3 h-3" aria-hidden="true" />
-                          </button>
-                          <span className="w-8 text-center text-xs tabular-nums text-white">
-                            {item.quantity}
-                          </span>
-                          <button
-                            type="button"
-                            aria-label={`Increase ${item.name} quantity`}
-                            onClick={() => updateCartQty(item.variantId, 1)}
-                            className="w-8 h-8 flex items-center justify-center text-[#D4D4D8] hover:text-white cursor-pointer"
-                          >
-                            <Plus className="w-3 h-3" aria-hidden="true" />
-                          </button>
-                        </div>
+                        {(() => {
+                          const prod = products.find((p) => p.id === item.productId);
+                          const variant = prod?.variants.find((v) => v.id === item.variantId);
+                          const stockCap = variant ? variant.stock : orderLimits.maxQtyPerVariant;
+                          const atLimit =
+                            item.quantity >= Math.min(stockCap, orderLimits.maxQtyPerVariant) ||
+                            cartCount >= orderLimits.maxTotalUnitsPerOrder;
+                          return (
+                            <div className="inline-flex items-center border border-[#3F3F46]">
+                              <button
+                                type="button"
+                                aria-label={`Decrease ${item.name} quantity`}
+                                onClick={() => updateCartQty(item.variantId, -1)}
+                                className="w-8 h-8 flex items-center justify-center text-[#D4D4D8] hover:text-white cursor-pointer"
+                              >
+                                <Minus className="w-3 h-3" aria-hidden="true" />
+                              </button>
+                              <span className="w-8 text-center text-xs tabular-nums text-white">
+                                {item.quantity}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label={`Increase ${item.name} quantity`}
+                                disabled={atLimit}
+                                onClick={() => updateCartQty(item.variantId, 1)}
+                                className="w-8 h-8 flex items-center justify-center text-[#D4D4D8] hover:text-white disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                              >
+                                <Plus className="w-3 h-3" aria-hidden="true" />
+                              </button>
+                            </div>
+                          );
+                        })()}
                       </div>
 
                       <div className="sm:col-span-2 flex sm:block justify-between text-sm text-white sm:text-right font-medium tabular-nums">
@@ -196,6 +210,12 @@ export function CartPage() {
                   ))}
                 </div>
               </div>
+
+              {cartCount >= orderLimits.maxTotalUnitsPerOrder && (
+                <p className="text-xs text-[#A1A1AA]">
+                  Order limit reached: max {orderLimits.maxTotalUnitsPerOrder} pieces per order ({orderLimits.maxQtyPerVariant} per size).
+                </p>
+              )}
 
               <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
                 <Link

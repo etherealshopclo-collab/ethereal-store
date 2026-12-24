@@ -31,6 +31,19 @@ const TINY_PNG_BYTES = new Uint8Array([
   0x42, 0x60, 0x82,
 ]);
 
+// Valid PNG signature + IHDR declaring 240x240 dimensions for payment proof tests
+const VALID_PROOF_PNG_BYTES = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0xf0, 0x00, 0x00, 0x00, 0xf0,
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x3e, 0x55, 0xe9,
+  0x92, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+  0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+  0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+  0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+  0x42, 0x60, 0x82,
+]);
+
 function createMemoryObjectStore(): LocalObjectStore {
   const entries = new Map<string, LocalObjectData>();
   return {
@@ -178,12 +191,12 @@ describe('ETHEREAL Platform Regression Suite', () => {
   it('prevents concurrent oversell via atomic stock guard and keeps idempotency replays safe', async () => {
     await env.DB.prepare(`UPDATE product_variants SET stock = 1 WHERE id = ?`).bind(bladeVariantId).run();
 
-    const makeOrderBody = (key: string) =>
+    const makeOrderBody = (key: string, phone = '03001112233') =>
       JSON.stringify({
         idempotencyKey: key,
         firstName: 'Zain',
         lastName: 'Ali',
-        phone: '03001112233',
+        phone,
         addressLine1: 'House 12, Clifton Block 4',
         city: 'Karachi',
         province: 'Sindh',
@@ -195,8 +208,8 @@ describe('ETHEREAL Platform Regression Suite', () => {
 
     const firstRes = await req('/api/storefront/checkout', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: makeOrderBody('idem-concurrent-1'),
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.10' },
+      body: makeOrderBody('idem-concurrent-1', '03001112233'),
     });
     expect(firstRes.status).toBe(201);
     const firstJson = (await firstRes.json()) as { order: { orderNumber: string; deliveryPaisa: number } };
@@ -204,8 +217,8 @@ describe('ETHEREAL Platform Regression Suite', () => {
 
     const replayRes = await req('/api/storefront/checkout', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: makeOrderBody('idem-concurrent-1'),
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.10' },
+      body: makeOrderBody('idem-concurrent-1', '03001112233'),
     });
     expect(replayRes.status).toBe(200);
     const replayJson = (await replayRes.json()) as { order: { orderNumber: string } };
@@ -213,8 +226,8 @@ describe('ETHEREAL Platform Regression Suite', () => {
 
     const secondRes = await req('/api/storefront/checkout', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: makeOrderBody('idem-concurrent-2'),
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.11' },
+      body: makeOrderBody('idem-concurrent-2', '03019994422'),
     });
     expect(secondRes.status).toBe(409);
 
@@ -228,10 +241,11 @@ describe('ETHEREAL Platform Regression Suite', () => {
 
   it('uploads private payment proofs into private B2/local proofs/ storage and enforces manual verification', async () => {
     const fd = new FormData();
-    fd.append('file', new Blob([TINY_PNG_BYTES], { type: 'image/png' }), 'receipt.png');
+    fd.append('file', new Blob([VALID_PROOF_PNG_BYTES], { type: 'image/png' }), 'receipt.png');
 
     const proofRes = await req('/api/storefront/payment-proof', {
       method: 'POST',
+      headers: { 'CF-Connecting-IP': '198.51.100.20' },
       body: fd,
     });
     expect(proofRes.status).toBe(200);
@@ -251,15 +265,19 @@ describe('ETHEREAL Platform Regression Suite', () => {
     const adminProofRes = await req(`/api/admin/media/proof/${proofData.mediaAssetId}`, { token: ownerToken });
     expect(adminProofRes.status).toBe(200);
 
+    // Backdate prior order by 15 minutes so it passes the 10-min cooldown while still triggering duplicateWarning (24h window)
+    const fifteenMinAgo = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+    await env.DB.prepare(`UPDATE orders SET received_at = ? WHERE phone = '03001112233'`).bind(fifteenMinAgo).run();
+
     const orderRes = await req('/api/storefront/checkout', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.20' },
       body: JSON.stringify({
         idempotencyKey: 'idem-jazzcash-1',
         firstName: 'Zain',
         lastName: 'Ali',
         phone: '03001112233',
-        addressLine1: '18 Gulberg III',
+        addressLine1: 'House 18, Main Blvd, Gulberg III',
         city: 'Lahore',
         province: 'Punjab',
         country: 'Pakistan',
@@ -689,10 +707,10 @@ describe('ETHEREAL Platform Regression Suite', () => {
 
     // Proof upload must fail closed (503) in production when B2 credentials are not set
     const fd = new FormData();
-    fd.append('file', new Blob([TINY_PNG_BYTES], { type: 'image/png' }), 'receipt.png');
+    fd.append('file', new Blob([VALID_PROOF_PNG_BYTES], { type: 'image/png' }), 'receipt.png');
     const prodProofRes = await req(
       '/api/storefront/payment-proof',
-      { method: 'POST', body: fd },
+      { method: 'POST', headers: { 'CF-Connecting-IP': '198.51.100.30' }, body: fd },
       prodEnvMissingSecrets
     );
     expect(prodProofRes.status).toBe(503);
@@ -826,13 +844,13 @@ describe('ETHEREAL Platform Regression Suite', () => {
   it('keeps daily aggregates synchronized during payment verify and audited order corrections, blocks un-cancel, and excludes proofs from sanitized export', async () => {
     const chkRes = await req('/api/storefront/checkout', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.40' },
       body: JSON.stringify({
         idempotencyKey: 'idem-corr-001',
         firstName: 'Hina',
         lastName: 'Tariq',
-        phone: '03211234567',
-        addressLine1: 'Phase 6 DHA',
+        phone: '03214567891',
+        addressLine1: 'House 22, Street 5, Phase 6 DHA',
         city: 'Karachi',
         province: 'Sindh',
         country: 'Pakistan',
@@ -1238,8 +1256,14 @@ describe('ETHEREAL Platform Regression Suite', () => {
 
     // 13. Owner order DELETE cleans up proof, restores stock, and rolls back aggregates
     const proofFd = new FormData();
-    proofFd.append('file', new Blob([TINY_PNG_BYTES], { type: 'image/png' }), 'del-proof.png');
-    const proofUp = (await (await req('/api/storefront/payment-proof', { method: 'POST', body: proofFd })).json()) as {
+    proofFd.append('file', new Blob([VALID_PROOF_PNG_BYTES], { type: 'image/png' }), 'del-proof.png');
+    const proofUp = (await (
+      await req('/api/storefront/payment-proof', {
+        method: 'POST',
+        headers: { 'CF-Connecting-IP': '198.51.100.50' },
+        body: proofFd,
+      })
+    ).json()) as {
       mediaAssetId: string;
     };
     const stockBefore = (
@@ -1247,18 +1271,18 @@ describe('ETHEREAL Platform Regression Suite', () => {
     )!.stock;
     const ordDelCreate = await req('/api/storefront/checkout', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.50' },
       body: JSON.stringify({
         idempotencyKey: 'idem-owner-del-01',
-        firstName: 'Delete',
-        lastName: 'Test',
-        phone: '03005556666',
-        addressLine1: 'Test St',
+        firstName: 'Bilal',
+        lastName: 'Ahmed',
+        phone: '03005556677',
+        addressLine1: 'Flat 4B, Tariq Road, PECHS Block 2',
         city: 'Karachi',
         province: 'Sindh',
         country: 'Pakistan',
         paymentMethod: 'JazzCash',
-        transactionReference: 'DEL-TX-1',
+        transactionReference: 'DEL-TX-100',
         paymentProofMediaId: proofUp.mediaAssetId,
         acceptedNoReturnsPolicy: true,
         items: [{ productId: 'prod-the-blade', variantId: bladeVariantId, quantity: 1 }],
@@ -1279,5 +1303,328 @@ describe('ETHEREAL Platform Regression Suite', () => {
     expect(validateNtfyClickUrl('http://localhost:3000', true)).toBe('http://localhost:3000/');
     expect(validateNtfyClickUrl('http://evil.example.com', true)).toBeNull();
     expect(validateNtfyClickUrl('https://ethereal-admin.pages.dev')).toBe('https://ethereal-admin.pages.dev/');
+  });
+
+  it('blocks 200-pc prank orders, float quantities, COD cap, dummy inputs, zone spoofing, proof bypass/reuse, and SVG XSS', async () => {
+    await env.DB.prepare(`UPDATE product_variants SET stock = 300 WHERE id = ?`).bind(bladeVariantId).run();
+
+    const basePayload = (overrides: Record<string, unknown> = {}) => ({
+      idempotencyKey: `idem-sec-${Math.random().toString(36).slice(2, 12)}`,
+      firstName: 'Saad',
+      lastName: 'Khan',
+      phone: '03027778899',
+      addressLine1: 'House 44, Street 9, Bahadurabad',
+      city: 'Karachi',
+      province: 'Sindh',
+      country: 'Pakistan',
+      paymentMethod: 'COD',
+      acceptedNoReturnsPolicy: true,
+      items: [{ productId: 'prod-the-blade', variantId: bladeVariantId, quantity: 1 }],
+      ...overrides,
+    });
+
+    const postChk = (payload: Record<string, unknown>, ip: string) =>
+      req('/api/storefront/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip },
+        body: JSON.stringify(payload),
+      });
+
+    // 200-pc prank order rejected
+    expect((await postChk(basePayload({ phone: '03027778801', items: [{ productId: 'prod-the-blade', variantId: bladeVariantId, quantity: 200 }] }), '203.0.113.1')).status).toBe(400);
+    // Float qty rejected
+    expect((await postChk(basePayload({ phone: '03027778802', items: [{ productId: 'prod-the-blade', variantId: bladeVariantId, quantity: 1.5 }] }), '203.0.113.2')).status).toBe(400);
+    // Dummy phone, prank name, short/city-only address, invalid province rejected
+    expect((await postChk(basePayload({ phone: '03000000000' }), '203.0.113.3')).status).toBe(400);
+    expect((await postChk(basePayload({ phone: '03027778804', firstName: 'test' }), '203.0.113.4')).status).toBe(400);
+    expect((await postChk(basePayload({ phone: '03027778805', addressLine1: 'Karachi' }), '203.0.113.5')).status).toBe(400);
+    expect((await postChk(basePayload({ phone: '03027778806', province: 'Narnia' }), '203.0.113.6')).status).toBe(400);
+    // Honeypot & bot timing guard
+    expect((await postChk(basePayload({ phone: '03027778807', website: 'https://spam.example' }), '203.0.113.7')).status).toBe(400);
+    expect((await postChk(basePayload({ phone: '03027778808', formStartedAt: Date.now() - 200 }), '203.0.113.8')).status).toBe(400);
+
+    // COD cap exceeded (configure Rs. 5,000 cap via Owner endpoint, test 5-pc COD order, then restore default Rs. 15,000)
+    const setCapRes = await req('/api/admin/settings/order-limits', {
+      method: 'PUT',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ maxCodOrderPaisa: 500000 }),
+    });
+    expect(setCapRes.status).toBe(200);
+    const highCodRes = await postChk(
+      basePayload({
+        phone: '03134445566',
+        items: [{ productId: 'prod-the-blade', variantId: bladeVariantId, quantity: 5 }],
+      }),
+      '203.0.113.9'
+    );
+    expect(highCodRes.status).toBe(400);
+    await req('/api/admin/settings/order-limits', {
+      method: 'PUT',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ maxCodOrderPaisa: 1500000 }),
+    });
+
+    // Shipping zone spoofing: "not karachi" must NOT get Karachi flat rate (25000)
+    const spoofZoneRes = await postChk(
+      basePayload({
+        phone: '03145556677',
+        city: 'not karachi',
+      }),
+      '203.0.113.10'
+    );
+    expect(spoofZoneRes.status).toBe(201);
+    const spoofOrder = (await spoofZoneRes.json()) as { order: { deliveryPaisa: number } };
+    expect(spoofOrder.order.deliveryPaisa).toBe(35000);
+
+    // Proof bypass via txRef alone rejected
+    expect(
+      (await postChk(
+        basePayload({
+          phone: '03156667788',
+          paymentMethod: 'JazzCash',
+          transactionReference: 'TID-FAKE-999',
+          paymentProofMediaId: null,
+        }),
+        '203.0.113.11'
+      )).status
+    ).toBe(400);
+
+    // Tiny 1x1 PNG rejected
+    const tinyFd = new FormData();
+    tinyFd.append('file', new Blob([TINY_PNG_BYTES], { type: 'image/png' }), 'tiny.png');
+    expect((await req('/api/storefront/payment-proof', { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.12' }, body: tinyFd })).status).toBe(400);
+
+    // Proof reuse across orders rejected + catalog media ID rejected
+    const catalogMedia = await env.DB.prepare(
+      `SELECT id FROM media_assets WHERE COALESCE(storage_key, r2_key, '') NOT LIKE 'proofs/%' LIMIT 1`
+    ).first<{ id: string }>();
+    if (catalogMedia) {
+      expect(
+        (await postChk(
+          basePayload({
+            phone: '03167778899',
+            paymentMethod: 'JazzCash',
+            paymentProofMediaId: catalogMedia.id,
+          }),
+          '203.0.113.13'
+        )).status
+      ).toBe(400);
+    }
+
+    const proofFd1 = new FormData();
+    proofFd1.append('file', new Blob([VALID_PROOF_PNG_BYTES], { type: 'image/png' }), 'real-proof.png');
+    const up1 = (await (await req('/api/storefront/payment-proof', { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.14' }, body: proofFd1 })).json()) as {
+      mediaAssetId: string;
+    };
+    expect(
+      (await postChk(
+        basePayload({
+          phone: '03178889900',
+          paymentMethod: 'JazzCash',
+          paymentProofMediaId: up1.mediaAssetId,
+        }),
+        '203.0.113.14'
+      )).status
+    ).toBe(201);
+    expect(
+      (await postChk(
+        basePayload({
+          phone: '03189990011',
+          paymentMethod: 'JazzCash',
+          paymentProofMediaId: up1.mediaAssetId,
+        }),
+        '203.0.113.15'
+      )).status
+    ).toBe(400);
+
+    // SVG with <script> or onclick= rejected in admin media upload
+    const evilSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">${' '.repeat(5000)}<script>alert(1)</script></svg>`;
+    const svgFd = new FormData();
+    svgFd.append('file', new Blob([evilSvg], { type: 'image/svg+xml' }), 'evil.svg');
+    expect((await req('/api/admin/media/upload', { method: 'POST', token: ownerToken, body: svgFd })).status).toBe(400);
+  });
+
+  it('enforces coupon minSpend/per-phone/atomic maxUses, concurrent cancel safety, blocklist, rate limits, and PII-safe tracking', async () => {
+    await env.DB.prepare(`UPDATE product_variants SET stock = 50 WHERE id = ?`).bind(bladeVariantId).run();
+
+    // Create single-use coupon with minSpend
+    const cpnRes = await req('/api/admin/coupons', {
+      method: 'POST',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        code: 'RACE1',
+        discountType: 'fixed',
+        discountValue: 10000,
+        minSpendPaisa: 100000,
+        maxUses: 1,
+        perCustomerLimit: 1,
+      }),
+    });
+    expect(cpnRes.status).toBe(201);
+    const { id: cpnId } = (await cpnRes.json()) as { id: string };
+
+    // Atomic coupon maxUses: 1 race
+    const raceBody = (key: string, phone: string) => ({
+      idempotencyKey: key,
+      firstName: 'Usman',
+      lastName: 'Raza',
+      phone,
+      addressLine1: 'House 8, Street 14, F-7/2',
+      city: 'Islamabad',
+      province: 'Islamabad Capital Territory',
+      country: 'Pakistan',
+      paymentMethod: 'COD',
+      couponCode: 'RACE1',
+      acceptedNoReturnsPolicy: true,
+      items: [{ productId: 'prod-the-blade', variantId: bladeVariantId, quantity: 1 }],
+    });
+
+    const [r1, r2] = await Promise.all([
+      req('/api/storefront/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.21' },
+        body: JSON.stringify(raceBody('idem-race-cpn-1', '03221112233')),
+      }),
+      req('/api/storefront/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.22' },
+        body: JSON.stringify(raceBody('idem-race-cpn-2', '03232223344')),
+      }),
+    ]);
+    const statuses = [r1.status, r2.status].sort();
+    expect(statuses).toEqual([201, 400]);
+
+    const winningOrder = ((r1.status === 201 ? await r1.json() : await r2.json()) as {
+      order: { id: string; orderNumber: string; phone: string };
+    }).order;
+
+    // Admin maxUses < used_count rejected
+    const badPatch = await req(`/api/admin/coupons/${cpnId}`, {
+      method: 'PATCH',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ maxUses: 1 }),
+    });
+    expect(badPatch.status).toBe(200);
+    await env.DB.prepare(`UPDATE coupons SET used_count = 3 WHERE id = ?`).bind(cpnId).run();
+    const ltUsedRes = await req(`/api/admin/coupons/${cpnId}`, {
+      method: 'PATCH',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ maxUses: 2 }),
+    });
+    expect(ltUsedRes.status).toBe(400);
+
+    // PII-safe order tracking check
+    const trkRes = await req('/api/storefront/orders/track', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.25' },
+      body: JSON.stringify({ orderNumber: winningOrder.orderNumber, phone: winningOrder.phone }),
+    });
+    expect(trkRes.status).toBe(200);
+    const { order: tracked } = (await trkRes.json()) as { order: Record<string, unknown> };
+    expect(tracked.customerLabel).toBe('Usman R.');
+    expect(tracked.addressLine1).toBeUndefined();
+    expect(tracked.phone).toBeUndefined();
+    expect(tracked.email).toBeUndefined();
+    expect(tracked.paymentProofUrl).toBeUndefined();
+
+    // Concurrent customer cancel AND admin cancel must restore stock ONLY ONCE
+    const stockBeforeRaceCancel = (
+      await env.DB.prepare(`SELECT stock FROM product_variants WHERE id = ?`).bind(bladeVariantId).first<{ stock: number }>()
+    )!.stock;
+
+    const [cCust, cAdmin] = await Promise.all([
+      req('/api/storefront/orders/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.26' },
+        body: JSON.stringify({
+          orderNumber: winningOrder.orderNumber,
+          phone: winningOrder.phone,
+          reason: 'Customer cancel race',
+        }),
+      }),
+      req(`/api/admin/orders/${winningOrder.id}/status`, {
+        method: 'PATCH',
+        token: ownerToken,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fulfilmentStatus: 'Cancelled', reason: 'Admin cancel race' }),
+      }),
+    ]);
+    const cancelStatuses = [cCust.status, cAdmin.status].sort();
+    expect(cancelStatuses).toEqual([200, 409]);
+
+    const stockAfterRaceCancel = (
+      await env.DB.prepare(`SELECT stock FROM product_variants WHERE id = ?`).bind(bladeVariantId).first<{ stock: number }>()
+    )!.stock;
+    expect(stockAfterRaceCancel).toBe(stockBeforeRaceCancel + 1);
+
+    // Blocklist enforcement
+    const blkAdd = await req('/api/admin/security/blocklist', {
+      method: 'POST',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'phone', phone: '+92 334 9998877', reason: 'Prank order' }),
+    });
+    expect(blkAdd.status).toBe(201);
+    const blkChk = await req('/api/storefront/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.30' },
+      body: JSON.stringify(raceBody('idem-blocked-phone', '03349998877')),
+    });
+    expect(blkChk.status).toBe(403);
+
+    // D1-backed IP rate limit (max 5 checkouts / 10m)
+    const rlIp = '203.0.113.99';
+    let hit429 = false;
+    for (let i = 0; i < 6; i++) {
+      const res = await req('/api/storefront/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': rlIp },
+        body: JSON.stringify({
+          ...raceBody(`idem-rl-${i}`, `033500011${10 + i}`),
+          firstName: 'test', // rejected fast after rate limit check
+        }),
+      });
+      if (res.status === 429) hit429 = true;
+    }
+    expect(hit429).toBe(true);
+
+    // Admin validation checks (product, shipping, review, draft size cap)
+    expect(
+      (await req('/api/admin/products', {
+        method: 'POST',
+        token: ownerToken,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Bad Price Tee', pricePaisa: -500 }),
+      })).status
+    ).toBe(400);
+    expect(
+      (await req('/api/admin/products', {
+        method: 'POST',
+        token: ownerToken,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Bad Sale Tee', pricePaisa: 100000, salePricePaisa: 120000 }),
+      })).status
+    ).toBe(400);
+    expect(
+      (await req('/api/admin/reviews', {
+        method: 'POST',
+        token: ownerToken,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ productId: 'non-existent', reviewerName: 'Ali', comment: 'Good' }),
+      })).status
+    ).toBe(404);
+    expect(
+      (await req('/api/admin/site/draft', {
+        method: 'PUT',
+        token: ownerToken,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bundle: { pages: [], pad: 'x'.repeat(2 * 1024 * 1024 + 100) } }),
+      })).status
+    ).toBe(413);
   });
 });

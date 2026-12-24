@@ -18,6 +18,7 @@ import {
 import {
   DEFAULT_FEATURE_FLAGS,
   DEFAULT_NTFY_SETTINGS,
+  DEFAULT_ORDER_LIMITS,
   formatKarachiDateTime,
   formatPKR,
   paisaToPkr,
@@ -26,6 +27,7 @@ import {
   type FeatureFlags,
   type NtfyPriority,
   type NtfySettings,
+  type OrderLimitsSettings,
   type PaymentMethodConfig,
   type ShippingZone,
   type SiteBundle,
@@ -168,6 +170,19 @@ export function MarketingPromosSettings({
   const [ntfyStatus, setNtfyStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [topicCopied, setTopicCopied] = useState(false);
 
+  // Anti-Fake-Order Limits & Blocklist (Section 17)
+  const [orderLimits, setOrderLimits] = useState<OrderLimitsSettings>(DEFAULT_ORDER_LIMITS);
+  const [maxCodPkr, setMaxCodPkr] = useState(String(paisaToPkr(DEFAULT_ORDER_LIMITS.maxCodOrderPaisa)));
+  const [limitsSaving, setLimitsSaving] = useState(false);
+  const [blocklist, setBlocklist] = useState<
+    Array<{ id: string; kind: 'phone' | 'ip'; value: string; reason: string; created_by: string; created_at: string }>
+  >([]);
+  const [blocklistReady, setBlocklistReady] = useState(true);
+  const [blockKind, setBlockKind] = useState<'phone' | 'ip'>('phone');
+  const [blockValue, setBlockValue] = useState('');
+  const [blockReason, setBlockReason] = useState('');
+  const [blockSaving, setBlockSaving] = useState(false);
+
   // Security (Section 16)
   const [totpSetup, setTotpSetup] = useState<{ secret: string; otpauthUri: string } | null>(null);
   const [totpEnableCode, setTotpEnableCode] = useState('');
@@ -228,15 +243,22 @@ export function MarketingPromosSettings({
         setLogActions(lRes.actions || []);
         setVersions(bRes.history || []);
       } else if (mode === 'features' || mode === 'settings') {
-        const [sRes, bRes] = await Promise.all([
+        const [sRes, bRes, blRes] = await Promise.all([
           adminFetch<{
             flags: Array<{ key: keyof FeatureFlags; enabled: number }>;
             shippingZones: Array<Record<string, unknown>>;
             paymentMethods: Array<Record<string, unknown>>;
             ntfy?: Partial<NtfySettings>;
             ntfyMeta?: { managedByEnvTopic: boolean; hasEnvToken: boolean; hasEnvServerUrl: boolean };
+            orderLimits?: OrderLimitsSettings;
           }>('/admin/settings'),
           adminFetch<{ draft: SiteBundle | null; published: SiteBundle | null }>('/admin/site/bundle'),
+          mode === 'settings'
+            ? adminFetch<{
+                entries: Array<{ id: string; kind: 'phone' | 'ip'; value: string; reason: string; created_by: string; created_at: string }>;
+                tableReady: boolean;
+              }>('/admin/security/blocklist').catch(() => ({ entries: [], tableReady: false }))
+            : Promise.resolve({ entries: [], tableReady: true }),
         ]);
         const nextFlags: FeatureFlags = { ...DEFAULT_FEATURE_FLAGS };
         for (const f of sRes.flags) {
@@ -276,6 +298,14 @@ export function MarketingPromosSettings({
         }
         if (sRes.ntfyMeta) {
           setNtfyMeta(sRes.ntfyMeta);
+        }
+        if (sRes.orderLimits) {
+          setOrderLimits(sRes.orderLimits);
+          setMaxCodPkr(String(paisaToPkr(sRes.orderLimits.maxCodOrderPaisa)));
+        }
+        if (mode === 'settings') {
+          setBlocklist(blRes.entries || []);
+          setBlocklistReady(blRes.tableReady !== false);
         }
         setBundle(bRes.published || bRes.draft);
       } else if (mode === 'security') {
@@ -1671,6 +1701,84 @@ export function MarketingPromosSettings({
     }
   };
 
+  const saveOrderLimits = async () => {
+    setLimitsSaving(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const codNum = Number(maxCodPkr);
+      if (!Number.isFinite(codNum) || codNum < 1000) {
+        setErr('Max COD Order Value must be at least PKR 1,000.');
+        return;
+      }
+      const payload: OrderLimitsSettings = {
+        ...orderLimits,
+        maxCodOrderPaisa: pkrToPaisa(Math.round(codNum)),
+      };
+      const res = await adminFetch<{ ok: boolean; orderLimits: OrderLimitsSettings }>('/admin/settings/order-limits', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+      if (res.orderLimits) {
+        setOrderLimits(res.orderLimits);
+        setMaxCodPkr(String(paisaToPkr(res.orderLimits.maxCodOrderPaisa)));
+      }
+      setMsg('Order limits & anti-fake-order settings saved.');
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : 'Failed to save order limits.');
+    } finally {
+      setLimitsSaving(false);
+    }
+  };
+
+  const addBlocklistEntry = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!blockValue.trim()) return;
+    setBlockSaving(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      await adminFetch('/admin/security/blocklist', {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: blockKind,
+          value: blockValue.trim(),
+          reason: blockReason.trim() || 'Blocked by store admin',
+        }),
+      });
+      setBlockValue('');
+      setBlockReason('');
+      setMsg(`Added ${blockKind === 'ip' ? 'IP address' : 'phone number'} to blocklist.`);
+      await loadData();
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : 'Failed to add blocklist entry.');
+    } finally {
+      setBlockSaving(false);
+    }
+  };
+
+  const confirmRemoveBlockEntry = (entry: { id: string; kind: 'phone' | 'ip'; value: string }) => {
+    setConfirmState({
+      title: `Unblock ${entry.kind === 'ip' ? 'IP' : 'Phone'} ${entry.value}?`,
+      description: 'Future orders from this phone or IP will be allowed again subject to standard rate limits.',
+      confirmLabel: 'Unblock',
+      tone: 'warning',
+      onConfirm: () =>
+        runConfirm(async () => {
+          setErr(null);
+          try {
+            await adminFetch(`/admin/security/blocklist/${entry.id}`, { method: 'DELETE' });
+            setBlocklist((prev) => prev.filter((item) => item.id !== entry.id));
+            setMsg(`Unblocked ${entry.value}.`);
+            setConfirmState(null);
+          } catch (e2) {
+            setErr(e2 instanceof Error ? e2.message : 'Failed to remove blocklist entry.');
+            setConfirmState(null);
+          }
+        }),
+    });
+  };
+
   return (
     <div className="space-y-6">
       <div>
@@ -2131,6 +2239,230 @@ export function MarketingPromosSettings({
             <li>Tap <span className="text-white">+</span>, enter your server URL (default <span className="font-mono text-[#D4D4D8]">https://ntfy.sh</span>), and paste the exact Private Topic Name above.</li>
             <li>Enable notifications, save settings here, and tap <span className="text-white">Send Test Notification</span> to verify delivery.</li>
           </ol>
+        </div>
+      </div>
+
+      {/* Order Limits & Anti-Fake-Order Protection */}
+      <div className="border border-[#27272A] bg-[#0B0B0D] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-white inline-flex items-center gap-2">
+              <Shield className="w-4 h-4 text-[#A1A1AA]" /> Order Limits &amp; Anti-Fake-Order Protection
+            </h2>
+            <p className="text-[11px] text-[#71717A]">
+              Caps bulk prank orders, Cash on Delivery exposure, repeat spam bursts, and optional Cloudflare Turnstile verification.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={limitsSaving || user.role !== 'Owner'}
+            onClick={() => void saveOrderLimits()}
+            className="px-3 py-1.5 bg-[#EAEAEA] text-[#09090B] text-xs font-semibold uppercase inline-flex items-center gap-1 cursor-pointer hover:bg-white disabled:opacity-50"
+          >
+            <Check className="w-3.5 h-3.5" /> {limitsSaving ? 'Saving...' : 'Save Limits'}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div>
+            <label className="block text-[10px] uppercase tracking-[0.12em] text-[#A1A1AA] mb-1">Max Qty / Size</label>
+            <input
+              type="number"
+              min={1}
+              max={50}
+              disabled={user.role !== 'Owner'}
+              value={orderLimits.maxQtyPerVariant}
+              onChange={(e) =>
+                setOrderLimits((prev) => ({ ...prev, maxQtyPerVariant: Number(e.target.value || 1) }))
+              }
+              className="w-full h-9 px-2.5 bg-[#050505] border border-[#27272A] text-xs text-white disabled:opacity-60"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] uppercase tracking-[0.12em] text-[#A1A1AA] mb-1">Max Units / Order</label>
+            <input
+              type="number"
+              min={1}
+              max={100}
+              disabled={user.role !== 'Owner'}
+              value={orderLimits.maxTotalUnitsPerOrder}
+              onChange={(e) =>
+                setOrderLimits((prev) => ({ ...prev, maxTotalUnitsPerOrder: Number(e.target.value || 1) }))
+              }
+              className="w-full h-9 px-2.5 bg-[#050505] border border-[#27272A] text-xs text-white disabled:opacity-60"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] uppercase tracking-[0.12em] text-[#A1A1AA] mb-1">Max COD (PKR)</label>
+            <input
+              type="number"
+              min={1000}
+              step={500}
+              disabled={user.role !== 'Owner'}
+              value={maxCodPkr}
+              onChange={(e) => setMaxCodPkr(e.target.value)}
+              className="w-full h-9 px-2.5 bg-[#050505] border border-[#27272A] text-xs text-white disabled:opacity-60"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] uppercase tracking-[0.12em] text-[#A1A1AA] mb-1">Max Pending COD / Phone</label>
+            <input
+              type="number"
+              min={1}
+              max={10}
+              disabled={user.role !== 'Owner'}
+              value={orderLimits.maxPendingCodOrdersPerPhone}
+              onChange={(e) =>
+                setOrderLimits((prev) => ({ ...prev, maxPendingCodOrdersPerPhone: Number(e.target.value || 1) }))
+              }
+              className="w-full h-9 px-2.5 bg-[#050505] border border-[#27272A] text-xs text-white disabled:opacity-60"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] uppercase tracking-[0.12em] text-[#A1A1AA] mb-1">Repeat Cooldown (min)</label>
+            <input
+              type="number"
+              min={0}
+              max={1440}
+              disabled={user.role !== 'Owner'}
+              value={orderLimits.repeatOrderCooldownMinutes}
+              onChange={(e) =>
+                setOrderLimits((prev) => ({ ...prev, repeatOrderCooldownMinutes: Number(e.target.value || 0) }))
+              }
+              className="w-full h-9 px-2.5 bg-[#050505] border border-[#27272A] text-xs text-white disabled:opacity-60"
+            />
+          </div>
+        </div>
+
+        <div className="border-t border-[#18181B] pt-4 grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+          <label className="inline-flex items-center gap-2 text-xs text-[#D4D4D8] cursor-pointer h-9">
+            <input
+              type="checkbox"
+              disabled={user.role !== 'Owner'}
+              checked={orderLimits.turnstileEnabled}
+              onChange={(e) => setOrderLimits((prev) => ({ ...prev, turnstileEnabled: e.target.checked }))}
+              className="accent-white"
+            />
+            Enable Optional Turnstile Check
+          </label>
+          <div className="sm:col-span-2">
+            <label className="block text-[10px] uppercase tracking-[0.12em] text-[#A1A1AA] mb-1">
+              Turnstile Site Key (optional — server only checks when TURNSTILE_SECRET_KEY is set)
+            </label>
+            <input
+              type="text"
+              disabled={user.role !== 'Owner'}
+              placeholder="0x4AAAAAA..."
+              value={orderLimits.turnstileSiteKey}
+              onChange={(e) => setOrderLimits((prev) => ({ ...prev, turnstileSiteKey: e.target.value }))}
+              className="w-full h-9 px-2.5 bg-[#050505] border border-[#27272A] text-xs text-white font-mono placeholder:text-[#52525B] disabled:opacity-60"
+            />
+          </div>
+        </div>
+        {user.role !== 'Owner' && (
+          <p className="text-[11px] text-[#71717A]">Only the Owner account can modify order limits.</p>
+        )}
+      </div>
+
+      {/* Blocked Phones & IPs */}
+      <div className="border border-[#27272A] bg-[#0B0B0D] p-5 space-y-4">
+        <div>
+          <h2 className="text-sm font-semibold text-white">Blocked Phones &amp; IPs</h2>
+          <p className="text-[11px] text-[#71717A]">
+            Prevent repeat prank or abusive numbers and IPs from placing orders. Phones are normalized automatically to 03XXXXXXXXX.
+          </p>
+        </div>
+
+        {!blocklistReady && (
+          <div className="border border-[#EAB308]/40 bg-[#EAB308]/10 p-3 text-xs text-[#FDE047]">
+            Apply migration <span className="font-mono">0003_anti_abuse_and_limits.sql</span> on D1 to enable persistent phone &amp; IP blocking.
+          </div>
+        )}
+
+        <form onSubmit={addBlocklistEntry} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+          <div className="sm:col-span-2">
+            <label className="block text-[10px] text-[#A1A1AA] mb-1">Type</label>
+            <select
+              value={blockKind}
+              onChange={(e) => setBlockKind(e.target.value as 'phone' | 'ip')}
+              className="w-full h-9 px-2 bg-[#050505] border border-[#27272A] text-xs text-white"
+            >
+              <option value="phone">Phone</option>
+              <option value="ip">IP Address</option>
+            </select>
+          </div>
+          <div className="sm:col-span-4">
+            <label className="block text-[10px] text-[#A1A1AA] mb-1">
+              {blockKind === 'phone' ? 'Pakistani Mobile Number' : 'IPv4 / IPv6 Address'}
+            </label>
+            <input
+              type="text"
+              required
+              placeholder={blockKind === 'phone' ? '03XX-XXXXXXX' : '203.0.113.42'}
+              value={blockValue}
+              onChange={(e) => setBlockValue(e.target.value)}
+              className="w-full h-9 px-2.5 bg-[#050505] border border-[#27272A] text-xs text-white font-mono"
+            />
+          </div>
+          <div className="sm:col-span-4">
+            <label className="block text-[10px] text-[#A1A1AA] mb-1">Reason</label>
+            <input
+              type="text"
+              maxLength={200}
+              placeholder="Prank 200-pc COD order"
+              value={blockReason}
+              onChange={(e) => setBlockReason(e.target.value)}
+              className="w-full h-9 px-2.5 bg-[#050505] border border-[#27272A] text-xs text-white"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={blockSaving || !blocklistReady}
+            className="sm:col-span-2 h-9 px-3 bg-[#EAEAEA] text-[#09090B] text-xs font-semibold uppercase inline-flex items-center justify-center gap-1 cursor-pointer hover:bg-white disabled:opacity-50"
+          >
+            <Plus className="w-3.5 h-3.5" /> {blockSaving ? 'Blocking...' : 'Block'}
+          </button>
+        </form>
+
+        <div className="overflow-x-auto border border-[#27272A]">
+          <table className="w-full text-xs">
+            <thead className="bg-[#111114] text-[#A1A1AA] text-left">
+              <tr>
+                <th className="p-2.5">Type</th>
+                <th className="p-2.5">Value</th>
+                <th className="p-2.5">Reason</th>
+                <th className="p-2.5">Added By</th>
+                <th className="p-2.5 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#27272A]">
+              {blocklist.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="p-4 text-center text-[#71717A]">
+                    No blocked phones or IPs yet.
+                  </td>
+                </tr>
+              ) : (
+                blocklist.map((entry) => (
+                  <tr key={entry.id}>
+                    <td className="p-2.5 uppercase text-[10px] tracking-[0.1em] text-[#A1A1AA]">{entry.kind}</td>
+                    <td className="p-2.5 font-mono text-white">{entry.value}</td>
+                    <td className="p-2.5 text-[#D4D4D8]">{entry.reason}</td>
+                    <td className="p-2.5 text-[#71717A] text-[11px]">{entry.created_by}</td>
+                    <td className="p-2.5 text-right">
+                      <button
+                        type="button"
+                        onClick={() => confirmRemoveBlockEntry(entry)}
+                        className="px-2.5 py-1 border border-[#3F3F46] text-[11px] text-[#FCA5A5] hover:border-[#EF4444] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" /> Remove
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
 

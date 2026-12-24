@@ -1,30 +1,32 @@
-import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AlertCircle, CheckCircle2, Lock, Upload } from 'lucide-react';
 import {
   calculateOrderTotals,
   formatPKR,
+  matchShippingZoneForCity,
+  normalizePakistanProvince,
+  PAKISTAN_PROVINCES,
+  validateCity,
+  validateEmail,
+  validatePakistaniPhone,
+  validatePersonName,
+  validatePostalCode,
+  validateStreetAddress,
+  validateTransactionRef,
   type OrderRecord,
   type PaymentMethodType,
 } from '@ethereal/shared';
 import { API_BASE, useStore } from '../context/StoreContext';
 import { MediaImage } from '../components/MediaImage';
 
-const PAKISTAN_PROVINCES = [
-  'Sindh',
-  'Punjab',
-  'Khyber Pakhtunkhwa',
-  'Balochistan',
-  'Islamabad Capital Territory',
-  'Azad Jammu & Kashmir',
-  'Gilgit-Baltistan',
-];
-
 export function CheckoutPage() {
   const navigate = useNavigate();
-  const { bundle, cart, cartSubtotalPaisa, clearCart, t } = useStore();
+  const { bundle, cart, cartCount, cartSubtotalPaisa, orderLimits, clearCart, t } = useStore();
 
   const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const formStartedAtRef = useRef<number>(Date.now());
+  const [website, setWebsite] = useState(''); // Honeypot trap for bots
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [phone, setPhone] = useState('');
@@ -72,15 +74,10 @@ export function CheckoutPage() {
     }
   }, [enabledMethods, paymentMethod]);
 
-  const matchedZone = useMemo(() => {
-    const cityLower = city.trim().toLowerCase();
-    const activeZones = bundle.shippingZones.filter((z) => z.isActive);
-    return (
-      activeZones.find((z) => z.cityMatch && cityLower.includes(z.cityMatch.toLowerCase())) ??
-      activeZones.find((z) => z.isDefault) ??
-      activeZones[0]
-    );
-  }, [bundle.shippingZones, city]);
+  const matchedZone = useMemo(
+    () => matchShippingZoneForCity(bundle.shippingZones, city),
+    [bundle.shippingZones, city]
+  );
 
   const totals = useMemo(() => {
     return calculateOrderTotals({
@@ -91,6 +88,18 @@ export function CheckoutPage() {
       minSpendPaisa: appliedCoupon?.minSpendPaisa ?? 0,
     });
   }, [cartSubtotalPaisa, matchedZone, appliedCoupon]);
+
+  const codExceeded =
+    orderLimits.maxCodOrderPaisa > 0 && totals.totalPaisa > orderLimits.maxCodOrderPaisa;
+
+  useEffect(() => {
+    if (codExceeded && paymentMethod === 'COD') {
+      const alternative = enabledMethods.find((m) => m.method !== 'COD');
+      if (alternative) {
+        setPaymentMethod(alternative.method);
+      }
+    }
+  }, [codExceeded, paymentMethod, enabledMethods]);
 
   const selectedMethodConfig = enabledMethods.find((m) => m.method === paymentMethod);
 
@@ -162,16 +171,67 @@ export function CheckoutPage() {
       setSubmitError('Your cart is empty.');
       return;
     }
-    if (!firstName.trim() || !lastName.trim() || !phone.trim() || !addressLine1.trim() || !city.trim() || !province.trim()) {
-      setSubmitError('Please fill in all required shipping fields marked with *.');
+    if (cartCount > orderLimits.maxTotalUnitsPerOrder) {
+      setSubmitError(`Maximum ${orderLimits.maxTotalUnitsPerOrder} pieces allowed per order.`);
       return;
     }
-    if (!acceptedPolicy) {
+    const firstCheck = validatePersonName(firstName, 'First name');
+    if (!firstCheck.ok) {
+      setSubmitError(firstCheck.error || 'Please enter a valid first name.');
+      return;
+    }
+    const lastCheck = validatePersonName(lastName, 'Last name');
+    if (!lastCheck.ok) {
+      setSubmitError(lastCheck.error || 'Please enter a valid last name.');
+      return;
+    }
+    const phoneCheck = validatePakistaniPhone(phone);
+    if (!phoneCheck.ok) {
+      setSubmitError(phoneCheck.error || 'Please enter a valid Pakistani mobile number.');
+      return;
+    }
+    const emailCheck = validateEmail(email, false);
+    if (!emailCheck.ok) {
+      setSubmitError(emailCheck.error || 'Please enter a valid email address.');
+      return;
+    }
+    const addrCheck = validateStreetAddress(addressLine1);
+    if (!addrCheck.ok) {
+      setSubmitError(addrCheck.error || 'Please enter a complete street address.');
+      return;
+    }
+    const cityCheck = validateCity(city);
+    if (!cityCheck.ok) {
+      setSubmitError(cityCheck.error || 'Please enter a valid city.');
+      return;
+    }
+    const normalizedProv = normalizePakistanProvince(province);
+    if (!normalizedProv) {
+      setSubmitError('Please select a valid Pakistani province or territory.');
+      return;
+    }
+    const postalCheck = validatePostalCode(postalCode);
+    if (!postalCheck.ok) {
+      setSubmitError(postalCheck.error || 'Postal code must be 5 digits.');
+      return;
+    }
+    const txCheck = validateTransactionRef(transactionReference);
+    if (!txCheck.ok) {
+      setSubmitError(txCheck.error || 'Invalid transaction reference.');
+      return;
+    }
+    if (!bundle.featureFlags.returnsWorkflowEnabled && !acceptedPolicy) {
       setSubmitError('Please acknowledge the No Returns & Exchange Policy before placing your order.');
       return;
     }
-    if (selectedMethodConfig?.requiresProof && !transactionReference.trim() && !proofMediaId) {
-      setSubmitError('Please provide a transaction reference ID or upload your payment screenshot.');
+    if (paymentMethod === 'COD' && codExceeded) {
+      setSubmitError(
+        `Cash on Delivery is available up to ${formatPKR(orderLimits.maxCodOrderPaisa)}. Please choose an online payment method.`
+      );
+      return;
+    }
+    if (selectedMethodConfig?.requiresProof && !proofMediaId) {
+      setSubmitError('Please upload your payment screenshot before placing this order.');
       return;
     }
 
@@ -185,22 +245,24 @@ export function CheckoutPage() {
         },
         body: JSON.stringify({
           idempotencyKey,
-          firstName: firstName.trim(),
-          lastName: lastName.trim(),
-          phone: phone.trim(),
-          email: email.trim() || undefined,
-          addressLine1: addressLine1.trim(),
+          website,
+          formStartedAt: formStartedAtRef.current,
+          firstName: firstCheck.normalized,
+          lastName: lastCheck.normalized,
+          phone: phoneCheck.normalized,
+          email: emailCheck.normalized || undefined,
+          addressLine1: addrCheck.normalized,
           addressLine2: addressLine2.trim() || undefined,
-          city: city.trim(),
-          province: province.trim(),
-          postalCode: postalCode.trim() || undefined,
+          city: cityCheck.normalized,
+          province: normalizedProv,
+          postalCode: postalCheck.normalized || undefined,
           country,
           orderNotes: bundle.featureFlags.orderNotesEnabled ? orderNotes.trim() || undefined : undefined,
           paymentMethod,
-          transactionReference: transactionReference.trim() || undefined,
+          transactionReference: txCheck.normalized || undefined,
           paymentProofMediaId: proofMediaId,
           couponCode: appliedCoupon?.code,
-          acceptedNoReturnsPolicy: acceptedPolicy,
+          acceptedNoReturnsPolicy: bundle.featureFlags.returnsWorkflowEnabled ? true : acceptedPolicy,
           items: cart.map((c) => ({
             productId: c.productId,
             variantId: c.variantId,
@@ -266,6 +328,20 @@ export function CheckoutPage() {
       </div>
 
       <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        {/* Hidden honeypot field to block automated spam bots */}
+        <div className="sr-only" aria-hidden="true">
+          <label htmlFor="chk-website">Website</label>
+          <input
+            id="chk-website"
+            type="text"
+            name="website"
+            tabIndex={-1}
+            autoComplete="off"
+            value={website}
+            onChange={(e) => setWebsite(e.target.value)}
+          />
+        </div>
+
         {/* Left Checkout Form */}
         <div className="lg:col-span-7 space-y-6">
           <div className="border border-[#27272A] bg-[#0B0B0D] p-6 space-y-4">
@@ -280,6 +356,7 @@ export function CheckoutPage() {
                   id="chk-first"
                   type="text"
                   required
+                  maxLength={50}
                   value={firstName}
                   onChange={(e) => setFirstName(e.target.value)}
                   className="w-full h-11 px-3 bg-[#050505] border border-[#27272A] text-sm text-white focus:outline-none focus:border-white"
@@ -291,6 +368,7 @@ export function CheckoutPage() {
                   id="chk-last"
                   type="text"
                   required
+                  maxLength={50}
                   value={lastName}
                   onChange={(e) => setLastName(e.target.value)}
                   className="w-full h-11 px-3 bg-[#050505] border border-[#27272A] text-sm text-white focus:outline-none focus:border-white"
@@ -305,6 +383,7 @@ export function CheckoutPage() {
                   id="chk-phone"
                   type="tel"
                   required
+                  maxLength={16}
                   placeholder="03XX-XXXXXXX"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
@@ -316,6 +395,7 @@ export function CheckoutPage() {
                 <input
                   id="chk-email"
                   type="email"
+                  maxLength={160}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="w-full h-11 px-3 bg-[#050505] border border-[#27272A] text-sm text-white focus:outline-none focus:border-white"
@@ -329,9 +409,12 @@ export function CheckoutPage() {
                 id="chk-addr1"
                 type="text"
                 required
+                minLength={10}
+                maxLength={220}
+                placeholder="House/Flat #, Street, Block / Area"
                 value={addressLine1}
                 onChange={(e) => setAddressLine1(e.target.value)}
-                className="w-full h-11 px-3 bg-[#050505] border border-[#27272A] text-sm text-white focus:outline-none focus:border-white"
+                className="w-full h-11 px-3 bg-[#050505] border border-[#27272A] text-sm text-white placeholder:text-[#52525B] focus:outline-none focus:border-white"
               />
             </div>
 
@@ -340,6 +423,7 @@ export function CheckoutPage() {
               <input
                 id="chk-addr2"
                 type="text"
+                maxLength={160}
                 value={addressLine2}
                 onChange={(e) => setAddressLine2(e.target.value)}
                 className="w-full h-11 px-3 bg-[#050505] border border-[#27272A] text-sm text-white focus:outline-none focus:border-white"
@@ -353,6 +437,7 @@ export function CheckoutPage() {
                   id="chk-city"
                   type="text"
                   required
+                  maxLength={60}
                   value={city}
                   onChange={(e) => setCity(e.target.value)}
                   className="w-full h-11 px-3 bg-[#050505] border border-[#27272A] text-sm text-white focus:outline-none focus:border-white"
@@ -377,9 +462,11 @@ export function CheckoutPage() {
                 <input
                   id="chk-post"
                   type="text"
+                  maxLength={5}
+                  placeholder="75500"
                   value={postalCode}
                   onChange={(e) => setPostalCode(e.target.value)}
-                  className="w-full h-11 px-3 bg-[#050505] border border-[#27272A] text-sm text-white focus:outline-none focus:border-white"
+                  className="w-full h-11 px-3 bg-[#050505] border border-[#27272A] text-sm text-white placeholder:text-[#52525B] focus:outline-none focus:border-white"
                 />
               </div>
             </div>
@@ -403,6 +490,7 @@ export function CheckoutPage() {
                 <textarea
                   id="chk-notes"
                   rows={2}
+                  maxLength={400}
                   value={orderNotes}
                   onChange={(e) => setOrderNotes(e.target.value)}
                   placeholder={t('checkout.orderNotesPlaceholder', 'Delivery landmark or note...')}
@@ -418,27 +506,39 @@ export function CheckoutPage() {
               Payment Method
             </h2>
 
+            {codExceeded && (
+              <div className="border border-[#EAB308]/50 bg-[#EAB308]/10 p-3 text-xs text-[#FDE047]">
+                Orders above {formatPKR(orderLimits.maxCodOrderPaisa)} require online payment (JazzCash / Easypaisa / Bank Transfer).
+              </div>
+            )}
+
             <div className="space-y-2.5">
               {enabledMethods.map((pm) => {
                 const selected = paymentMethod === pm.method;
+                const isDisabled = pm.method === 'COD' && codExceeded;
                 return (
                   <label
                     key={pm.method}
-                    className={`block border p-4 cursor-pointer transition-colors ${
-                      selected ? 'border-white bg-[#141417]' : 'border-[#27272A] hover:border-[#52525B]'
+                    className={`block border p-4 transition-colors ${
+                      isDisabled
+                        ? 'border-[#27272A] opacity-50 cursor-not-allowed'
+                        : selected
+                          ? 'border-white bg-[#141417] cursor-pointer'
+                          : 'border-[#27272A] hover:border-[#52525B] cursor-pointer'
                     }`}
                   >
                     <div className="flex items-center gap-3">
                       <input
                         type="radio"
                         name="paymentMethod"
+                        disabled={isDisabled}
                         checked={selected}
                         onChange={() => setPaymentMethod(pm.method)}
                         className="accent-white"
                       />
                       <span className="text-sm font-medium text-white">{pm.label}</span>
                     </div>
-                    {selected && (
+                    {selected && !isDisabled && (
                       <div className="mt-3 pl-6 space-y-3 text-xs text-[#D4D4D8]">
                         <p>{pm.instructions}</p>
                         {pm.accountNumber && (
@@ -458,11 +558,12 @@ export function CheckoutPage() {
               <div className="border-t border-[#27272A] pt-4 space-y-4">
                 <div className="space-y-1.5">
                   <label htmlFor="chk-txref" className="block text-xs text-[#D4D4D8]">
-                    Transaction ID / Reference Number
+                    Transaction ID / Reference Number (Optional)
                   </label>
                   <input
                     id="chk-txref"
                     type="text"
+                    maxLength={80}
                     value={transactionReference}
                     onChange={(e) => setTransactionReference(e.target.value)}
                     placeholder="e.g. TXN-98421023"
@@ -472,7 +573,7 @@ export function CheckoutPage() {
 
                 <div className="space-y-1.5">
                   <label className="block text-xs text-[#D4D4D8]">
-                    Upload Payment Screenshot (PNG, JPG, WebP · max 5MB)
+                    Upload Payment Screenshot * (PNG, JPG, WebP · max 5MB)
                   </label>
                   <label className="flex items-center justify-center gap-2 h-12 border border-dashed border-[#52525B] bg-[#050505] text-xs text-[#D4D4D8] hover:border-white cursor-pointer px-4">
                     <Upload className="w-4 h-4" aria-hidden="true" />

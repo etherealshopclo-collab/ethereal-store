@@ -12,6 +12,7 @@ import {
   X,
   Youtube,
 } from 'lucide-react';
+import { sanitizeSafeHref } from '@ethereal/shared';
 import { API_BASE, useStore } from '../context/StoreContext';
 import { AmbientOverlays } from './AmbientOverlays';
 
@@ -125,7 +126,7 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
 
       {bundle.header.showAnnouncementBar && bundle.header.announcementText && (
         <Link
-          to={bundle.header.announcementHref || '/shop'}
+          to={sanitizeSafeHref(bundle.header.announcementHref) || '/shop'}
           className="relative z-40 block bg-[#141417] border-b border-[#27272A] text-center text-xs tracking-wider py-2 px-4 text-[#E4E4E7] hover:text-white transition-colors"
         >
           {bundle.header.announcementText}
@@ -158,7 +159,7 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
                 link.children && link.children.length > 0 ? (
                   <div key={link.id} className="relative group">
                     <Link
-                      to={link.href}
+                      to={sanitizeSafeHref(link.href) || '/'}
                       className="inline-flex items-center gap-1 text-[#D4D4D8] hover:text-white transition-colors whitespace-nowrap py-2"
                     >
                       <span>{link.label}</span>
@@ -170,7 +171,7 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
                         .map((child) => (
                           <Link
                             key={child.id}
-                            to={child.href}
+                            to={sanitizeSafeHref(child.href) || '/'}
                             className="block px-4 py-2 text-xs text-[#D4D4D8] hover:text-white hover:bg-[#141417]"
                           >
                             {child.label}
@@ -181,7 +182,7 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
                 ) : (
                   <Link
                     key={link.id}
-                    to={link.href}
+                    to={sanitizeSafeHref(link.href) || '/'}
                     target={link.openInNewTab ? '_blank' : undefined}
                     rel={link.openInNewTab ? 'noreferrer' : undefined}
                     className="text-[#D4D4D8] hover:text-white transition-colors whitespace-nowrap"
@@ -348,7 +349,7 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
               .map((link) => (
                 <Link
                   key={link.id}
-                  to={link.href}
+                  to={sanitizeSafeHref(link.href) || '/'}
                   onClick={() => setMenuOpen(false)}
                   className="eth-drawer-item py-1.5 text-[#E4E4E7] hover:text-white"
                 >
@@ -446,9 +447,9 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
 
             <div className="flex flex-col items-center md:items-end gap-2">
               <div className="flex items-center gap-4 text-[#E4E4E7]">
-                {bundle.footer.instagramUrl && (
+                {sanitizeSafeHref(bundle.footer.instagramUrl) && (
                   <a
-                    href={bundle.footer.instagramUrl}
+                    href={sanitizeSafeHref(bundle.footer.instagramUrl)}
                     target="_blank"
                     rel="noreferrer"
                     aria-label="ETHEREAL Instagram"
@@ -457,9 +458,9 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
                     <Instagram className="w-4 h-4" aria-hidden="true" />
                   </a>
                 )}
-                {bundle.footer.tiktokUrl && (
+                {sanitizeSafeHref(bundle.footer.tiktokUrl) && (
                   <a
-                    href={bundle.footer.tiktokUrl}
+                    href={sanitizeSafeHref(bundle.footer.tiktokUrl)}
                     target="_blank"
                     rel="noreferrer"
                     aria-label="ETHEREAL TikTok"
@@ -468,9 +469,9 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
                     TikTok
                   </a>
                 )}
-                {bundle.footer.youtubeUrl && (
+                {sanitizeSafeHref(bundle.footer.youtubeUrl) && (
                   <a
-                    href={bundle.footer.youtubeUrl}
+                    href={sanitizeSafeHref(bundle.footer.youtubeUrl)}
                     target="_blank"
                     rel="noreferrer"
                     aria-label="ETHEREAL YouTube"
@@ -487,7 +488,7 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
           {/* Subtle policy & tracking links row */}
           <div className="border-t border-[#18181B] pt-4 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-xs text-[#71717A]">
             {bundle.footer.columns.flatMap((col) => col.links).map((link) => (
-              <Link key={link.id} to={link.href} className="hover:text-[#D4D4D8] transition-colors">
+              <Link key={link.id} to={sanitizeSafeHref(link.href) || '/'} className="hover:text-[#D4D4D8] transition-colors">
                 {link.label}
               </Link>
             ))}

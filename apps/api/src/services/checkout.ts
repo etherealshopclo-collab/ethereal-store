@@ -5,32 +5,108 @@ import {
   DEFAULT_RETENTION_DAYS,
   effectiveUnitPricePaisa,
   getKarachiDateKey,
+  matchShippingZoneForCity,
+  normalizePakistanProvince,
   nowUtcIso,
+  validateCity,
+  validateEmail,
+  validatePakistaniPhone,
+  validatePersonName,
+  validatePostalCode,
+  validateStreetAddress,
+  validateTransactionRef,
   type CheckoutPayload,
   type OrderHold,
   type OrderItem,
   type OrderRecord,
+  type ShippingZone,
+  type TrackedOrderRecord,
 } from '@ethereal/shared';
 import type { Env } from '../types.js';
+import { readStoredOrderLimits } from './catalog.js';
 import {
-  checkRateLimit,
+  checkPersistentRateLimit,
   detectImageMimeFromMagicBytes,
   normalizePhone,
+  parseImageDimensions,
   randomHex,
   sha256Hex,
 } from './utils.js';
 import { putPrivateObject } from './b2-s3.js';
 import { scheduleBackgroundTask, sendCustomerCancelNtfy, sendNewOrderNtfy } from './ntfy.js';
 
+const MIN_FORM_SUBMIT_MS = 2500;
+const MIN_PROOF_DIMENSION_PX = 120;
+const MAX_PROOF_DIMENSION_PX = 8000;
+
+function getClientIp(c: Context<{ Bindings: Env }>): string {
+  const cfIp = c.req.header('CF-Connecting-IP')?.trim();
+  if (cfIp) return cfIp;
+  const xff = c.req.header('X-Forwarded-For')?.split(',')[0]?.trim();
+  if (xff) return xff;
+  return 'local';
+}
+
+async function isBlockedByAbuseList(
+  db: D1Database,
+  phoneNorm: string,
+  ip: string
+): Promise<boolean> {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT id FROM abuse_blocklist
+         WHERE (type = 'phone' AND value = ?) OR (type = 'ip' AND value = ?)
+         LIMIT 1`
+      )
+      .bind(phoneNorm, ip)
+      .first<{ id: string }>();
+    return Boolean(row);
+  } catch {
+    // Graceful when migration 0003 is not yet applied
+    return false;
+  }
+}
+
+async function verifyTurnstileToken(
+  secret: string,
+  token: string,
+  ip: string
+): Promise<boolean> {
+  if (!token || token.length < 10) return false;
+  try {
+    const form = new URLSearchParams();
+    form.set('secret', secret);
+    form.set('response', token);
+    if (ip && ip !== 'local') form.set('remoteip', ip);
+    const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form.toString(),
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { success?: boolean };
+    return Boolean(data.success);
+  } catch {
+    return false;
+  }
+}
+
 export async function validateCouponHandler(c: Context<{ Bindings: Env }>) {
+  const ip = getClientIp(c);
+  if (!(await checkPersistentRateLimit(c.env.DB, `coupon:${ip}`, 15, 600))) {
+    return c.json({ valid: false, error: 'Too many coupon checks. Please wait a few minutes.' }, 429);
+  }
+
   const body = (await c.req.json().catch(() => ({}))) as {
     code?: string;
     subtotalPaisa?: number;
   };
   const code = (body.code || '').trim().toUpperCase();
-  const subtotalPaisa = Math.max(0, Math.round(Number(body.subtotalPaisa || 0)));
+  const subtotalNum = Number(body.subtotalPaisa ?? 0);
+  const subtotalPaisa = Number.isFinite(subtotalNum) ? Math.max(0, Math.round(subtotalNum)) : 0;
 
-  if (!code) {
+  if (!code || code.length > 40) {
     return c.json({ valid: false, error: 'Coupon code is required.' }, 400);
   }
 
@@ -67,9 +143,9 @@ export async function validateCouponHandler(c: Context<{ Bindings: Env }>) {
 }
 
 export async function uploadPaymentProofHandler(c: Context<{ Bindings: Env }>) {
-  const ip = c.req.header('CF-Connecting-IP') || 'local';
-  if (!checkRateLimit(`proof:${ip}`, 20, 60_000)) {
-    return c.json({ error: 'Too many uploads. Please wait a moment.' }, 429);
+  const ip = getClientIp(c);
+  if (!(await checkPersistentRateLimit(c.env.DB, `proof:${ip}`, 5, 600))) {
+    return c.json({ error: 'Too many proof uploads. Please wait 10 minutes before trying again.' }, 429);
   }
 
   const formData = await c.req.formData().catch(() => null);
@@ -86,6 +162,23 @@ export async function uploadPaymentProofHandler(c: Context<{ Bindings: Env }>) {
   const detectedMime = detectImageMimeFromMagicBytes(buffer, false);
   if (!detectedMime || detectedMime === 'image/svg+xml') {
     return c.json({ error: 'Only PNG, JPEG, or WebP images are accepted for payment proof.' }, 400);
+  }
+
+  const dims = parseImageDimensions(buffer, detectedMime);
+  if (!dims) {
+    return c.json({ error: 'Unable to verify payment screenshot dimensions. Upload a valid PNG, JPEG, or WebP.' }, 400);
+  }
+  if (dims.width < MIN_PROOF_DIMENSION_PX || dims.height < MIN_PROOF_DIMENSION_PX) {
+    return c.json(
+      { error: `Payment screenshot is too small (minimum ${MIN_PROOF_DIMENSION_PX}×${MIN_PROOF_DIMENSION_PX} px).` },
+      400
+    );
+  }
+  if (dims.width > MAX_PROOF_DIMENSION_PX || dims.height > MAX_PROOF_DIMENSION_PX) {
+    return c.json(
+      { error: `Payment screenshot dimensions exceed maximum (${MAX_PROOF_DIMENSION_PX}×${MAX_PROOF_DIMENSION_PX} px).` },
+      400
+    );
   }
 
   const ext = detectedMime === 'image/png' ? 'png' : detectedMime === 'image/webp' ? 'webp' : 'jpg';
@@ -111,12 +204,12 @@ export async function uploadPaymentProofHandler(c: Context<{ Bindings: Env }>) {
 
   await c.env.DB.prepare(
     `INSERT INTO media_assets (id, r2_key, storage_key, storage_provider, url, mime_type, size_bytes, width, height, sha256, alt_text, focal_point, object_fit, created_at)
-     VALUES (?, ?, ?, 'b2_private', ?, ?, ?, 0, 0, ?, 'Order payment proof', 'center center', 'contain', ?)`
+     VALUES (?, ?, ?, 'b2_private', ?, ?, ?, ?, ?, ?, 'Order payment proof', 'center center', 'contain', ?)`
   )
-    .bind(id, key, key, adminReadUrl, detectedMime, buffer.byteLength, hash, now)
+    .bind(id, key, key, adminReadUrl, detectedMime, buffer.byteLength, dims.width, dims.height, hash, now)
     .run();
 
-  return c.json({ mediaAssetId: id, sizeBytes: buffer.byteLength });
+  return c.json({ mediaAssetId: id, sizeBytes: buffer.byteLength, width: dims.width, height: dims.height });
 }
 
 export async function loadOrderRecordById(env: Env, orderId: string): Promise<OrderRecord | null> {
@@ -208,10 +301,41 @@ export async function loadOrderRecordById(env: Env, orderId: string): Promise<Or
   };
 }
 
+function toTrackedOrderRecord(order: OrderRecord): TrackedOrderRecord {
+  const lastInitial = order.lastName ? `${order.lastName.trim().charAt(0).toUpperCase()}.` : '';
+  return {
+    orderNumber: order.orderNumber,
+    customerLabel: `${order.firstName.trim()}${lastInitial ? ` ${lastInitial}` : ''}`,
+    city: order.city,
+    province: order.province,
+    fulfilmentStatus: order.fulfilmentStatus,
+    paymentMethod: order.paymentMethod,
+    paymentStatus: order.paymentStatus,
+    subtotalPaisa: order.subtotalPaisa,
+    discountPaisa: order.discountPaisa,
+    deliveryPaisa: order.deliveryPaisa,
+    totalPaisa: order.totalPaisa,
+    courierName: order.courierName,
+    trackingNumber: order.trackingNumber,
+    cancellationReason: order.cancellationReason,
+    receivedAt: order.receivedAt,
+    retentionEligibleAt: order.retentionEligibleAt,
+    deliveredAt: order.deliveredAt,
+    items: order.items.map((item) => ({
+      id: item.id,
+      productName: item.productName,
+      variantSize: item.variantSize,
+      variantColor: item.variantColor,
+      quantity: item.quantity,
+      lineTotalPaisa: item.lineTotalPaisa,
+    })),
+  };
+}
+
 export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
-  const ip = c.req.header('CF-Connecting-IP') || 'local';
-  if (!checkRateLimit(`checkout:${ip}`, 30, 60_000)) {
-    return c.json({ error: 'Too many checkout requests. Please wait briefly and try again.' }, 429);
+  const ip = getClientIp(c);
+  if (!(await checkPersistentRateLimit(c.env.DB, `checkout:ip:${ip}`, 5, 600))) {
+    return c.json({ error: 'Too many checkout requests. Please wait a few minutes and try again.' }, 429);
   }
 
   const body = (await c.req.json().catch(() => null)) as CheckoutPayload | null;
@@ -219,9 +343,22 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
     return c.json({ error: 'Invalid checkout request body.' }, 400);
   }
 
+  // Bot protection: honeypot field
+  if (typeof body.website === 'string' && body.website.trim().length > 0) {
+    return c.json({ error: 'Unable to process checkout submission.' }, 400);
+  }
+
+  // Bot protection: form-load-to-submit timing guard (only when client supplies timestamp)
+  if (body.formStartedAt !== undefined) {
+    const startedAt = Number(body.formStartedAt);
+    if (Number.isFinite(startedAt) && Date.now() - startedAt < MIN_FORM_SUBMIT_MS) {
+      return c.json({ error: 'Please take a moment to review your details before placing the order.' }, 400);
+    }
+  }
+
   const idempotencyKey = (c.req.header('Idempotency-Key') || body.idempotencyKey || '').trim();
-  if (!idempotencyKey || idempotencyKey.length < 8) {
-    return c.json({ error: 'Valid idempotency key is required.' }, 400);
+  if (!idempotencyKey || idempotencyKey.length < 8 || idempotencyKey.length > 128) {
+    return c.json({ error: 'Valid idempotency key (8–128 characters) is required.' }, 400);
   }
 
   // Idempotency replay guard: return existing confirmed order without recreating or double-deducting stock
@@ -237,16 +374,72 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
     }
   }
 
-  const firstName = (body.firstName || '').trim();
-  const lastName = (body.lastName || '').trim();
-  const phoneRaw = (body.phone || '').trim();
-  const phoneNorm = normalizePhone(phoneRaw);
-  const addressLine1 = (body.addressLine1 || '').trim();
-  const city = (body.city || '').trim();
-  const province = (body.province || '').trim();
+  // Strict Pakistan-specific & general field validation
+  const firstCheck = validatePersonName(body.firstName || '', 'First name');
+  if (!firstCheck.ok) return c.json({ error: firstCheck.error }, 400);
 
-  if (!firstName || !lastName || phoneNorm.length < 9 || !addressLine1 || !city || !province) {
-    return c.json({ error: 'Please complete all required customer and delivery fields.' }, 400);
+  const lastCheck = validatePersonName(body.lastName || '', 'Last name');
+  if (!lastCheck.ok) return c.json({ error: lastCheck.error }, 400);
+
+  const phoneCheck = validatePakistaniPhone(body.phone || '');
+  if (!phoneCheck.ok || !phoneCheck.normalized) return c.json({ error: phoneCheck.error }, 400);
+  const phoneNorm = phoneCheck.normalized;
+
+  // Per-phone persistent rate limit (3 / 10 min)
+  if (!(await checkPersistentRateLimit(c.env.DB, `checkout:phone:${phoneNorm}`, 3, 600))) {
+    return c.json({ error: 'Too many orders submitted from this phone number. Please wait before trying again.' }, 429);
+  }
+
+  const emailCheck = validateEmail(body.email, false);
+  if (!emailCheck.ok) return c.json({ error: emailCheck.error }, 400);
+
+  const addrCheck = validateStreetAddress(body.addressLine1 || '');
+  if (!addrCheck.ok) return c.json({ error: addrCheck.error }, 400);
+
+  const addressLine2 = (body.addressLine2 || '').trim();
+  if (addressLine2.length > 160 || /[<>]/.test(addressLine2)) {
+    return c.json({ error: 'Address line 2 must be 160 characters or fewer and contain valid characters.' }, 400);
+  }
+
+  const cityCheck = validateCity(body.city || '');
+  if (!cityCheck.ok) return c.json({ error: cityCheck.error }, 400);
+
+  const normalizedProvince = normalizePakistanProvince(body.province || '');
+  if (!normalizedProvince) {
+    return c.json({ error: 'Please select a valid Pakistani province or territory.' }, 400);
+  }
+
+  const postalCheck = validatePostalCode(body.postalCode);
+  if (!postalCheck.ok) return c.json({ error: postalCheck.error }, 400);
+
+  const txRefCheck = validateTransactionRef(body.transactionReference);
+  if (!txRefCheck.ok) return c.json({ error: txRefCheck.error }, 400);
+
+  const firstName = firstCheck.normalized!;
+  const lastName = lastCheck.normalized!;
+  const addressLine1 = addrCheck.normalized!;
+  const city = cityCheck.normalized!;
+  const province = normalizedProvince;
+  const emailVal = emailCheck.normalized || null;
+  const postalVal = postalCheck.normalized || null;
+  const txRef = txRefCheck.normalized || null;
+
+  // Abuse blocklist check (phone or IP) — polite generic message
+  if (await isBlockedByAbuseList(c.env.DB, phoneNorm, ip)) {
+    return c.json(
+      { error: 'We are unable to accept online orders from your details right now. Please contact support.' },
+      403
+    );
+  }
+
+  const orderLimits = await readStoredOrderLimits(c.env);
+
+  // Optional Cloudflare Turnstile verification (only when enabled AND secret env var is set)
+  if (orderLimits.turnstileEnabled && c.env.TURNSTILE_SECRET_KEY) {
+    const ok = await verifyTurnstileToken(c.env.TURNSTILE_SECRET_KEY, body.turnstileToken || '', ip);
+    if (!ok) {
+      return c.json({ error: 'Security verification failed. Please retry the human check.' }, 400);
+    }
   }
 
   const returnsFlag = await c.env.DB.prepare(
@@ -261,14 +454,74 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
     return c.json({ error: 'Your cart is empty.' }, 400);
   }
 
-  // Merge duplicate variant entries safely
+  // Merge duplicate variant entries safely & reject floats/negatives/over-limit quantities
   const qtyByVariant = new Map<string, number>();
+  let requestedTotalUnits = 0;
   for (const line of body.items) {
-    const qty = Math.floor(Number(line.quantity));
-    if (!line.variantId || !Number.isFinite(qty) || qty <= 0) {
-      return c.json({ error: 'Invalid cart item quantity.' }, 400);
+    const rawQty = Number(line.quantity);
+    if (!line.variantId || !Number.isFinite(rawQty) || !Number.isInteger(rawQty) || rawQty <= 0) {
+      return c.json({ error: 'Cart item quantities must be positive whole numbers.' }, 400);
     }
-    qtyByVariant.set(line.variantId, (qtyByVariant.get(line.variantId) ?? 0) + qty);
+    const nextVariantQty = (qtyByVariant.get(line.variantId) ?? 0) + rawQty;
+    if (nextVariantQty > orderLimits.maxQtyPerVariant) {
+      return c.json(
+        {
+          error: `Maximum ${orderLimits.maxQtyPerVariant} pieces allowed per size/variant. For bulk orders, please contact us on Instagram.`,
+        },
+        400
+      );
+    }
+    qtyByVariant.set(line.variantId, nextVariantQty);
+    requestedTotalUnits += rawQty;
+    if (requestedTotalUnits > orderLimits.maxTotalUnitsPerOrder) {
+      return c.json(
+        {
+          error: `Maximum ${orderLimits.maxTotalUnitsPerOrder} total pieces allowed per order. For wholesale inquiries, please contact us directly.`,
+        },
+        400
+      );
+    }
+  }
+
+  // Repeat-order cooldown check (by phone and by hashed IP bucket)
+  if (orderLimits.repeatOrderCooldownMinutes > 0) {
+    const cooldownCutoff = new Date(Date.now() - orderLimits.repeatOrderCooldownMinutes * 60_000).toISOString();
+    const recentPhoneOrder = await c.env.DB.prepare(
+      `SELECT received_at FROM orders
+       WHERE phone = ? AND idempotency_key != ? AND received_at >= ?
+       ORDER BY received_at DESC LIMIT 1`
+    )
+      .bind(phoneNorm, idempotencyKey, cooldownCutoff)
+      .first<{ received_at: string }>();
+    if (recentPhoneOrder) {
+      return c.json(
+        {
+          error: `An order was recently placed with this phone number. Please wait ${orderLimits.repeatOrderCooldownMinutes} minutes before placing another order.`,
+        },
+        429
+      );
+    }
+
+    if (ip && ip !== 'local') {
+      const ipHash = (await sha256Hex(`cd:${ip}`)).slice(0, 24);
+      try {
+        const ipCooldown = await c.env.DB.prepare(
+          `SELECT reset_at FROM rate_limits WHERE bucket_key = ? AND reset_at > ?`
+        )
+          .bind(`order_cd_ip:${ipHash}`, Date.now())
+          .first<{ reset_at: number }>();
+        if (ipCooldown) {
+          return c.json(
+            {
+              error: `Please wait ${orderLimits.repeatOrderCooldownMinutes} minutes before placing another order from this device.`,
+            },
+            429
+          );
+        }
+      } catch {
+        // Ignore if rate_limits table not yet created
+      }
+    }
   }
 
   // Load payment method configuration
@@ -279,20 +532,47 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
     return c.json({ error: 'Selected payment method is not enabled.' }, 400);
   }
   const requiresProof = Number(pm.requires_proof) === 1;
-  const txRef = (body.transactionReference || '').trim() || null;
-  const proofMediaId = body.paymentProofMediaId || null;
-  if (requiresProof && !txRef && !proofMediaId) {
+  const proofMediaId = (body.paymentProofMediaId || '').trim() || null;
+  if (requiresProof && !proofMediaId) {
     return c.json(
-      { error: 'Transaction reference or payment screenshot is required for manual digital payments.' },
+      { error: 'A payment screenshot upload is required for manual digital payments.' },
       400
     );
   }
   if (proofMediaId) {
-    const proofExists = await c.env.DB.prepare('SELECT id FROM media_assets WHERE id = ?')
+    const proofAsset = await c.env.DB.prepare(
+      `SELECT id, COALESCE(storage_key, r2_key) AS storage_key FROM media_assets WHERE id = ?`
+    )
+      .bind(proofMediaId)
+      .first<{ id: string; storage_key: string }>();
+    if (!proofAsset || !proofAsset.storage_key.startsWith('proofs/')) {
+      return c.json({ error: 'Uploaded payment proof reference is invalid.' }, 400);
+    }
+    const alreadyUsed = await c.env.DB.prepare(
+      `SELECT id FROM orders WHERE payment_proof_media_id = ? LIMIT 1`
+    )
       .bind(proofMediaId)
       .first<{ id: string }>();
-    if (!proofExists) {
-      return c.json({ error: 'Uploaded payment proof reference was not found.' }, 400);
+    if (alreadyUsed) {
+      return c.json({ error: 'This payment screenshot has already been used for another order.' }, 400);
+    }
+  }
+
+  // Pending COD order limit per phone
+  if (body.paymentMethod === 'COD') {
+    const pendingCod = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM orders
+       WHERE phone = ? AND payment_method = 'COD' AND fulfilment_status IN ('Confirmed', 'Packed')`
+    )
+      .bind(phoneNorm)
+      .first<{ cnt: number }>();
+    if (Number(pendingCod?.cnt ?? 0) >= orderLimits.maxPendingCodOrdersPerPhone) {
+      return c.json(
+        {
+          error: `You already have ${orderLimits.maxPendingCodOrdersPerPhone} active unfulfilled Cash on Delivery orders. Please wait for dispatch or pay via JazzCash / Easypaisa / Bank Transfer.`,
+        },
+        400
+      );
     }
   }
 
@@ -362,18 +642,25 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
     });
   }
 
-  // Shipping zone rate lookup
-  const { results: zones } = await c.env.DB.prepare(
+  // Shipping zone rate lookup (exact city / comma-separated token matching — prevents "not karachi" spoofing)
+  const { results: zoneRows } = await c.env.DB.prepare(
     'SELECT * FROM shipping_zones WHERE is_active = 1'
   ).all<Record<string, unknown>>();
-  const cityLower = city.toLowerCase();
-  const matchedZone =
-    zones.find((z) => z.city_match && cityLower.includes(String(z.city_match).toLowerCase())) ??
-    zones.find((z) => Number(z.is_default) === 1) ??
-    zones[0];
-  const baseDeliveryPaisa = matchedZone ? Number(matchedZone.rate_paisa) : 25000;
+  const mappedZones: ShippingZone[] = zoneRows.map((z) => ({
+    id: String(z.id),
+    name: String(z.name),
+    cityMatch: z.city_match ? String(z.city_match) : null,
+    ratePaisa: Number(z.rate_paisa),
+    estimatedDaysMin: Number(z.estimated_days_min),
+    estimatedDaysMax: Number(z.estimated_days_max),
+    estimateDisclaimer: String(z.estimate_disclaimer ?? ''),
+    isDefault: Number(z.is_default) === 1,
+    isActive: Number(z.is_active) === 1,
+  }));
+  const matchedZone = matchShippingZoneForCity(mappedZones, city);
+  const baseDeliveryPaisa = matchedZone ? matchedZone.ratePaisa : 25000;
 
-  // Server-side coupon calculation
+  // Server-side coupon validation (including minSpendPaisa & per-phone limit)
   let couponCode: string | null = null;
   let couponId: string | null = null;
   let discountType: 'percentage' | 'fixed' | 'free_shipping' | null = null;
@@ -385,19 +672,54 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
       .bind(body.couponCode.trim().toUpperCase())
       .first<Record<string, unknown>>();
     if (
-      cRow &&
-      Number(cRow.is_active) === 1 &&
-      (!cRow.expires_at || Date.parse(String(cRow.expires_at)) > Date.now()) &&
-      (cRow.max_uses === null || Number(cRow.used_count) < Number(cRow.max_uses))
+      !cRow ||
+      Number(cRow.is_active) !== 1 ||
+      (cRow.expires_at && Date.parse(String(cRow.expires_at)) <= Date.now()) ||
+      (cRow.max_uses !== null && Number(cRow.used_count) >= Number(cRow.max_uses))
     ) {
-      couponId = String(cRow.id);
-      couponCode = String(cRow.code);
-      discountType = String(cRow.discount_type) as 'percentage' | 'fixed' | 'free_shipping';
-      discountValue = Number(cRow.discount_value);
-      minSpendPaisa = Number(cRow.min_spend_paisa ?? 0);
-    } else {
-      return c.json({ error: 'The applied coupon code is invalid or expired.' }, 400);
+      return c.json({ error: 'The applied coupon code is invalid, expired, or fully redeemed.' }, 400);
     }
+
+    minSpendPaisa = Number(cRow.min_spend_paisa ?? 0);
+    if (subtotalPaisa < minSpendPaisa) {
+      return c.json(
+        { error: `Coupon ${String(cRow.code)} requires a minimum subtotal of Rs. ${Math.round(minSpendPaisa / 100)}.` },
+        400
+      );
+    }
+
+    // Per-phone coupon limit (reads additive coupon_limits table; defaults to 1 per phone)
+    let perCustomerLimit = 1;
+    try {
+      const limitRow = await c.env.DB.prepare(
+        `SELECT per_customer_limit FROM coupon_limits WHERE coupon_id = ?`
+      )
+        .bind(String(cRow.id))
+        .first<{ per_customer_limit: number }>();
+      if (limitRow && Number(limitRow.per_customer_limit) >= 1) {
+        perCustomerLimit = Number(limitRow.per_customer_limit);
+      }
+    } catch {
+      // Fallback to default 1 if migration 0003 not yet applied
+    }
+
+    const phoneUsesRow = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM orders
+       WHERE UPPER(coupon_code) = ? AND phone = ? AND fulfilment_status != 'Cancelled'`
+    )
+      .bind(String(cRow.code).toUpperCase(), phoneNorm)
+      .first<{ cnt: number }>();
+    if (Number(phoneUsesRow?.cnt ?? 0) >= perCustomerLimit) {
+      return c.json(
+        { error: `Coupon ${String(cRow.code)} has already reached the usage limit for your phone number.` },
+        400
+      );
+    }
+
+    couponId = String(cRow.id);
+    couponCode = String(cRow.code);
+    discountType = String(cRow.discount_type) as 'percentage' | 'fixed' | 'free_shipping';
+    discountValue = Number(cRow.discount_value);
   }
 
   const totals = calculateOrderTotals({
@@ -408,7 +730,44 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
     minSpendPaisa,
   });
 
-  // Duplicate order warning detection (non-blocking — permits genuine family/repeat purchases)
+  // Enforce maximum COD order value cap
+  if (
+    body.paymentMethod === 'COD' &&
+    orderLimits.maxCodOrderPaisa > 0 &&
+    totals.totalPaisa > orderLimits.maxCodOrderPaisa
+  ) {
+    return c.json(
+      {
+        error: `Cash on Delivery is capped at Rs. ${Math.round(orderLimits.maxCodOrderPaisa / 100).toLocaleString('en-PK')}. Please pay via JazzCash, Easypaisa, or Bank Transfer for larger orders.`,
+      },
+      400
+    );
+  }
+
+  // Reserve coupon atomically FIRST so concurrent requests can never exceed max_uses
+  let couponReserved = false;
+  if (couponId) {
+    const reserveCouponRes = await c.env.DB.prepare(
+      `UPDATE coupons SET used_count = used_count + 1 WHERE id = ? AND (max_uses IS NULL OR used_count < max_uses)`
+    )
+      .bind(couponId)
+      .run();
+    if ((reserveCouponRes.meta?.changes ?? 0) !== 1) {
+      return c.json({ error: 'This coupon has reached its usage limit.' }, 409);
+    }
+    couponReserved = true;
+  }
+
+  const releaseCoupon = async () => {
+    if (!couponReserved || !couponId) return;
+    await c.env.DB.prepare(`UPDATE coupons SET used_count = MAX(0, used_count - 1) WHERE id = ?`)
+      .bind(couponId)
+      .run()
+      .catch(() => {});
+    couponReserved = false;
+  };
+
+  // Duplicate order warning detection (non-blocking audit flag for Admin review)
   const twentyFourHoursAgo = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
   const recentSimilar = await c.env.DB.prepare(
     `SELECT order_number FROM orders
@@ -434,7 +793,12 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
   const notesFlag = await c.env.DB.prepare(
     `SELECT enabled FROM feature_flags WHERE key = 'orderNotesEnabled'`
   ).first<{ enabled: number }>();
-  const orderNotes = Number(notesFlag?.enabled ?? 1) === 1 ? (body.orderNotes || '').trim() || null : null;
+  const rawNotes = (body.orderNotes || '').trim();
+  if (rawNotes.length > 400 || /[<>]/.test(rawNotes)) {
+    await releaseCoupon();
+    return c.json({ error: 'Order notes must be 400 characters or fewer and contain valid characters.' }, 400);
+  }
+  const orderNotes = Number(notesFlag?.enabled ?? 1) === 1 ? rawNotes || null : null;
 
   const paymentStatus = body.paymentMethod === 'COD' ? 'Unpaid' : 'Pending Verification';
 
@@ -450,14 +814,14 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
     statements.push(
       c.env.DB.prepare(
         `UPDATE customers SET first_name = ?, last_name = ?, email = COALESCE(?, email), latest_city = ?, latest_province = ?, updated_at = ? WHERE id = ?`
-      ).bind(firstName, lastName, body.email?.trim() || null, city, province, now, customerId)
+      ).bind(firstName, lastName, emailVal, city, province, now, customerId)
     );
   } else {
     statements.push(
       c.env.DB.prepare(
         `INSERT INTO customers (id, phone, first_name, last_name, email, latest_city, latest_province, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).bind(customerId, phoneNorm, firstName, lastName, body.email?.trim() || null, city, province, now, now)
+      ).bind(customerId, phoneNorm, firstName, lastName, emailVal, city, province, now, now)
     );
   }
 
@@ -492,12 +856,12 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
       firstName,
       lastName,
       phoneNorm,
-      body.email?.trim() || null,
+      emailVal,
       addressLine1,
-      body.addressLine2?.trim() || null,
+      addressLine2 || null,
       city,
       province,
-      body.postalCode?.trim() || null,
+      postalVal,
       orderNotes,
       body.paymentMethod,
       paymentStatus,
@@ -546,14 +910,6 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
     );
   }
 
-  if (couponId) {
-    statements.push(
-      c.env.DB.prepare(
-        `UPDATE coupons SET used_count = used_count + 1 WHERE id = ? AND (max_uses IS NULL OR used_count < max_uses)`
-      ).bind(couponId)
-    );
-  }
-
   // Update non-identifying daily & product aggregates atomically with order creation
   const dateKarachi = getKarachiDateKey(now);
   statements.push(
@@ -595,6 +951,7 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
   try {
     batchResults = await c.env.DB.batch(statements);
   } catch {
+    await releaseCoupon();
     return c.json(
       { error: 'Unable to complete order due to concurrent stock or database conflict. Stock was not deducted.' },
       409
@@ -602,15 +959,47 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
   }
 
   // Verify every conditional stock UPDATE (indices 1 .. resolvedLines.length) modified 1 row
+  let stockConflict = false;
   for (let i = 1; i <= resolvedLines.length; i++) {
     if ((batchResults[i]?.meta?.changes ?? 0) !== 1) {
-      // Compensating rollback of the batch if an environment allowed 0-row update without throwing
-      await c.env.DB.prepare('DELETE FROM orders WHERE id = ?').bind(orderId).run();
-      return c.json(
-        { error: 'One of the selected items sold out while you were checking out. Stock was not deducted.' },
-        409
-      );
+      stockConflict = true;
+      break;
     }
+  }
+  if (stockConflict) {
+    // Compensating rollback for any partial stock rows that did update + coupon release
+    const rollbackStmts: D1PreparedStatement[] = [
+      c.env.DB.prepare('DELETE FROM orders WHERE id = ?').bind(orderId),
+    ];
+    for (let i = 0; i < resolvedLines.length; i++) {
+      if ((batchResults[i + 1]?.meta?.changes ?? 0) === 1) {
+        const line = resolvedLines[i];
+        rollbackStmts.push(
+          c.env.DB.prepare(
+            `UPDATE product_variants SET stock = stock + ?, sold_count = MAX(0, sold_count - ?) WHERE id = ?`
+          ).bind(line.quantity, line.quantity, line.variantId)
+        );
+      }
+    }
+    await c.env.DB.batch(rollbackStmts).catch(() => {});
+    await releaseCoupon();
+    return c.json(
+      { error: 'One of the selected items sold out while you were checking out. Stock was not deducted.' },
+      409
+    );
+  }
+
+  // Record IP cooldown marker in rate_limits (hashed; zero raw IP stored on orders)
+  if (orderLimits.repeatOrderCooldownMinutes > 0 && ip && ip !== 'local') {
+    const ipHash = (await sha256Hex(`cd:${ip}`)).slice(0, 24);
+    const cdResetAt = Date.now() + orderLimits.repeatOrderCooldownMinutes * 60_000;
+    await c.env.DB.prepare(
+      `INSERT INTO rate_limits (bucket_key, count, reset_at) VALUES (?, 1, ?)
+       ON CONFLICT(bucket_key) DO UPDATE SET count = 1, reset_at = excluded.reset_at`
+    )
+      .bind(`order_cd_ip:${ipHash}`, cdResetAt)
+      .run()
+      .catch(() => {});
   }
 
   const created = await loadOrderRecordById(c.env, orderId);
@@ -621,17 +1010,21 @@ export async function submitCheckoutHandler(c: Context<{ Bindings: Env }>) {
 }
 
 export async function trackOrderHandler(c: Context<{ Bindings: Env }>) {
-  const ip = c.req.header('CF-Connecting-IP') || 'local';
-  if (!checkRateLimit(`track:${ip}`, 30, 60_000)) {
-    return c.json({ error: 'Too many order lookup requests. Please wait a minute.' }, 429);
+  const ip = getClientIp(c);
+  if (!(await checkPersistentRateLimit(c.env.DB, `track:ip:${ip}`, 15, 600))) {
+    return c.json({ error: 'Too many order lookup requests. Please wait a few minutes.' }, 429);
   }
 
   const body = (await c.req.json().catch(() => ({}))) as { orderNumber?: string; phone?: string };
   const orderNumber = (body.orderNumber || '').trim().toUpperCase();
   const phoneNorm = normalizePhone(body.phone || '');
 
-  if (!orderNumber || phoneNorm.length < 9) {
-    return c.json({ error: 'Enter both your Order Number and the Phone Number used at checkout.' }, 400);
+  if (!orderNumber || !/^03[0-79]\d{8}$/.test(phoneNorm)) {
+    return c.json({ error: 'Enter both your Order Number and the valid Pakistani phone number used at checkout.' }, 400);
+  }
+
+  if (!(await checkPersistentRateLimit(c.env.DB, `track:ord:${orderNumber}`, 10, 600))) {
+    return c.json({ error: 'Too many lookups for this order number. Please wait a few minutes.' }, 429);
   }
 
   const row = await c.env.DB.prepare(
@@ -648,10 +1041,18 @@ export async function trackOrderHandler(c: Context<{ Bindings: Env }>) {
   }
 
   const order = await loadOrderRecordById(c.env, row.id);
-  return c.json({ order });
+  if (!order) {
+    return c.json({ error: 'No matching retained order found.' }, 404);
+  }
+  return c.json({ order: toTrackedOrderRecord(order) });
 }
 
 export async function cancelOrderByCustomerHandler(c: Context<{ Bindings: Env }>) {
+  const ip = getClientIp(c);
+  if (!(await checkPersistentRateLimit(c.env.DB, `cancel:ip:${ip}`, 6, 600))) {
+    return c.json({ error: 'Too many cancellation requests. Please wait a few minutes.' }, 429);
+  }
+
   const body = (await c.req.json().catch(() => ({}))) as {
     orderNumber?: string;
     phone?: string;
@@ -661,8 +1062,8 @@ export async function cancelOrderByCustomerHandler(c: Context<{ Bindings: Env }>
   const phoneNorm = normalizePhone(body.phone || '');
   const reason = (body.reason || 'Customer requested cancellation before shipping').trim().slice(0, 240);
 
-  if (!orderNumber || phoneNorm.length < 9) {
-    return c.json({ error: 'Order number and checkout phone number are required.' }, 400);
+  if (!orderNumber || !/^03[0-79]\d{8}$/.test(phoneNorm)) {
+    return c.json({ error: 'Order number and valid checkout phone number are required.' }, 400);
   }
 
   const row = await c.env.DB.prepare(
@@ -682,6 +1083,18 @@ export async function cancelOrderByCustomerHandler(c: Context<{ Bindings: Env }>
     );
   }
 
+  // Atomic standalone status transition FIRST — prevents double-restoring stock on concurrent cancels
+  const transitionRes = await c.env.DB.prepare(
+    `UPDATE orders SET fulfilment_status = 'Cancelled', cancellation_reason = ?
+     WHERE id = ? AND fulfilment_status IN ('Confirmed', 'Packed')`
+  )
+    .bind(reason, row.id)
+    .run();
+
+  if ((transitionRes.meta?.changes ?? 0) !== 1) {
+    return c.json({ error: 'Order is already cancelled or can no longer be cancelled.' }, 409);
+  }
+
   const { results: itemRows } = await c.env.DB.prepare(
     `SELECT product_id, variant_id, quantity FROM order_items WHERE order_id = ?`
   )
@@ -689,10 +1102,7 @@ export async function cancelOrderByCustomerHandler(c: Context<{ Bindings: Env }>
     .all<{ product_id: string | null; variant_id: string | null; quantity: number }>();
 
   const now = nowUtcIso();
-  const stmts: D1PreparedStatement[] = [
-    c.env.DB.prepare(
-      `UPDATE orders SET fulfilment_status = 'Cancelled', cancellation_reason = ? WHERE id = ? AND fulfilment_status IN ('Confirmed', 'Packed')`
-    ).bind(reason, row.id),
+  const restoreStmts: D1PreparedStatement[] = [
     c.env.DB.prepare(
       `UPDATE daily_aggregates SET cancelled_count = cancelled_count + 1, updated_at = ? WHERE date_karachi = ?`
     ).bind(now, getKarachiDateKey(row.received_at)),
@@ -700,12 +1110,12 @@ export async function cancelOrderByCustomerHandler(c: Context<{ Bindings: Env }>
 
   for (const item of itemRows) {
     if (item.variant_id && item.product_id) {
-      stmts.push(
+      restoreStmts.push(
         c.env.DB.prepare(
           `UPDATE product_variants SET stock = stock + ?, sold_count = MAX(0, sold_count - ?) WHERE id = ?`
         ).bind(item.quantity, item.quantity, item.variant_id)
       );
-      stmts.push(
+      restoreStmts.push(
         c.env.DB.prepare(
           `INSERT INTO stock_movements (id, variant_id, product_id, delta, reason, actor, reference_id, created_at)
            VALUES (?, ?, ?, ?, 'customer_cancel', 'customer', ?, ?)`
@@ -714,19 +1124,25 @@ export async function cancelOrderByCustomerHandler(c: Context<{ Bindings: Env }>
     }
   }
 
-  const cancelBatch = await c.env.DB.batch(stmts);
+  await c.env.DB.batch(restoreStmts);
   const updated = await loadOrderRecordById(c.env, row.id);
-  if (updated && (cancelBatch[0]?.meta?.changes ?? 0) === 1) {
+  if (updated) {
     scheduleBackgroundTask(c, sendCustomerCancelNtfy(c.env, updated, reason));
+    return c.json({ order: toTrackedOrderRecord(updated) });
   }
-  return c.json({ order: updated });
+  return c.json({ error: 'Order cancelled.' }, 200);
 }
 
 export async function subscribeNewsletterHandler(c: Context<{ Bindings: Env }>) {
+  const ip = getClientIp(c);
+  if (!(await checkPersistentRateLimit(c.env.DB, `newsletter:${ip}`, 5, 600))) {
+    return c.json({ error: 'Too many signup requests. Please wait a few minutes.' }, 429);
+  }
+
   const body = (await c.req.json().catch(() => ({}))) as { email?: string };
-  const email = (body.email || '').trim().toLowerCase();
-  if (!email || !email.includes('@') || email.length > 180) {
-    return c.json({ error: 'Valid email address is required.' }, 400);
+  const emailCheck = validateEmail(body.email, true);
+  if (!emailCheck.ok || !emailCheck.normalized) {
+    return c.json({ error: emailCheck.error || 'Valid email address is required.' }, 400);
   }
 
   const now = nowUtcIso();
@@ -735,22 +1151,27 @@ export async function subscribeNewsletterHandler(c: Context<{ Bindings: Env }>) 
      VALUES (?, ?, 'subscribed', ?, NULL)
      ON CONFLICT(email) DO UPDATE SET status = 'subscribed', subscribed_at = excluded.subscribed_at, unsubscribed_at = NULL`
   )
-    .bind(`sub-${randomHex(8)}`, email, now)
+    .bind(`sub-${randomHex(8)}`, emailCheck.normalized, now)
     .run();
 
   return c.json({ subscribed: true });
 }
 
 export async function unsubscribeNewsletterHandler(c: Context<{ Bindings: Env }>) {
+  const ip = getClientIp(c);
+  if (!(await checkPersistentRateLimit(c.env.DB, `newsletter_unsub:${ip}`, 5, 600))) {
+    return c.json({ error: 'Too many requests. Please wait a few minutes.' }, 429);
+  }
+
   const body = (await c.req.json().catch(() => ({}))) as { email?: string };
-  const email = (body.email || '').trim().toLowerCase();
-  if (!email) {
-    return c.json({ error: 'Email is required.' }, 400);
+  const emailCheck = validateEmail(body.email, true);
+  if (!emailCheck.ok || !emailCheck.normalized) {
+    return c.json({ error: emailCheck.error || 'Valid email address is required.' }, 400);
   }
   await c.env.DB.prepare(
     `UPDATE newsletter_subscribers SET status = 'unsubscribed', unsubscribed_at = ? WHERE email = ?`
   )
-    .bind(nowUtcIso(), email)
+    .bind(nowUtcIso(), emailCheck.normalized)
     .run();
   return c.json({ unsubscribed: true });
 }

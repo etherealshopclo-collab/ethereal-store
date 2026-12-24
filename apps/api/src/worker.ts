@@ -1,9 +1,9 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import { nowUtcIso } from '@ethereal/shared';
+import { nowUtcIso, toPublicOrderLimits } from '@ethereal/shared';
 import type { Env } from './types.js';
 import { ensureSeeded } from './seed.js';
-import { getSiteBundle, listProducts } from './services/catalog.js';
+import { getSiteBundle, listProducts, readStoredOrderLimits } from './services/catalog.js';
 import { getAuthenticatedAdmin } from './services/auth.js';
 import {
   cancelOrderByCustomerHandler,
@@ -146,7 +146,8 @@ export function createApiApp() {
     const { results: categories } = await c.env.DB.prepare(
       `SELECT id, name, slug, description, sort_order FROM categories WHERE is_active = 1 ORDER BY sort_order ASC, name ASC`
     ).all();
-    return c.json({ bundle, products, categories });
+    const orderLimits = toPublicOrderLimits(await readStoredOrderLimits(c.env));
+    return c.json({ bundle, products, categories, orderLimits });
   });
 
   app.get('/api/storefront/products', async (c) => {
@@ -184,12 +185,31 @@ export function createApiApp() {
   app.post('/api/storefront/newsletter', subscribeNewsletterHandler);
   app.post('/api/storefront/newsletter/unsubscribe', unsubscribeNewsletterHandler);
 
+  const resolveSafePublicOrigin = (env: Env, rawOrigin: string | undefined): string => {
+    const allowed = (env.ALLOWED_ORIGINS || 'https://ethereal-storefront.pages.dev')
+      .split(',')
+      .map((s) => s.trim().replace(/\/$/, ''))
+      .filter((s) => /^https?:\/\//i.test(s));
+    const fallback = allowed[0] || 'https://ethereal-storefront.pages.dev';
+    if (!rawOrigin) return fallback;
+    const candidate = rawOrigin.trim().replace(/\/$/, '');
+    return allowed.includes(candidate) ? candidate : fallback;
+  };
+
+  const escapeXml = (s: string): string =>
+    s
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+
   // Public sitemap.xml and robots.txt for SEO
   app.get('/api/storefront/sitemap.xml', async (c) => {
     await ensureSeeded(c.env);
     const bundle = await getSiteBundle(c.env, 'published');
     const products = await listProducts(c.env, { includeNonPublished: false });
-    const origin = c.req.query('origin') || 'https://ethereal-storefront.pages.dev';
+    const origin = resolveSafePublicOrigin(c.env, c.req.query('origin'));
     const urls = [
       ...(bundle?.pages.filter((p) => p.isPublished && p.slug !== '/product').map((p) => p.slug) ?? ['/']),
       '/track-order',
@@ -201,13 +221,13 @@ export function createApiApp() {
     ];
     const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${urls.map((u) => `  <url><loc>${origin}${u}</loc></url>`).join('\n')}
+${urls.map((u) => `  <url><loc>${escapeXml(`${origin}${u}`)}</loc></url>`).join('\n')}
 </urlset>`;
     return new Response(xml, { headers: { 'content-type': 'application/xml; charset=utf-8' } });
   });
 
   app.get('/api/storefront/robots.txt', (c) => {
-    const origin = c.req.query('origin') || 'https://ethereal-storefront.pages.dev';
+    const origin = resolveSafePublicOrigin(c.env, c.req.query('origin'));
     const text = `User-agent: *\nAllow: /\nDisallow: /checkout\nDisallow: /order-confirmed\nSitemap: ${origin}/api/storefront/sitemap.xml\n`;
     return new Response(text, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
   });

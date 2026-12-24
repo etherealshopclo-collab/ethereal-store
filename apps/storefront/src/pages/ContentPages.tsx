@@ -1,5 +1,5 @@
 import { Link, useParams } from 'react-router-dom';
-import { DEFAULT_PAGES } from '@ethereal/shared';
+import { DEFAULT_PAGES, sanitizeSafeHref } from '@ethereal/shared';
 import { useStore } from '../context/StoreContext';
 import { PageSectionRenderer } from '../components/PageSectionRenderer';
 import { usePageSeo } from '../components/usePageSeo';
@@ -107,7 +107,7 @@ export function ContactPage() {
           <p>
             Instagram:{' '}
             <a
-              href={bundle.footer.instagramUrl || 'https://instagram.com/ethere4l.clo'}
+              href={sanitizeSafeHref(bundle.footer.instagramUrl) || 'https://instagram.com/ethere4l.clo'}
               target="_blank"
               rel="noreferrer"
               className="text-white underline"

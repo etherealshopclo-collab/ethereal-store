@@ -3,7 +3,7 @@ import type { AdminRole } from '@ethereal/shared';
 import { nowUtcIso } from '@ethereal/shared';
 import type { Env } from '../types.js';
 import {
-  checkRateLimit,
+  checkPersistentRateLimit,
   constantTimeEqual,
   decryptAesGcm,
   encryptAesGcm,
@@ -232,7 +232,7 @@ export async function getAuthStatusHandler(c: Context<{ Bindings: Env }>) {
 
 export async function bootstrapOwnerHandler(c: Context<{ Bindings: Env }>) {
   const ip = c.req.header('CF-Connecting-IP') || 'local';
-  if (!checkRateLimit(`bootstrap:${ip}`, 10, 60_000)) {
+  if (!(await checkPersistentRateLimit(c.env.DB, `bootstrap:${ip}`, 10, 900))) {
     return c.json({ error: 'Too many setup attempts. Please wait a minute.' }, 429);
   }
 
@@ -302,7 +302,7 @@ export async function bootstrapOwnerHandler(c: Context<{ Bindings: Env }>) {
 
 export async function loginAdminHandler(c: Context<{ Bindings: Env }>) {
   const ip = c.req.header('CF-Connecting-IP') || 'local';
-  if (!checkRateLimit(`login:${ip}`, 15, 60_000)) {
+  if (!(await checkPersistentRateLimit(c.env.DB, `login:ip:${ip}`, 10, 900))) {
     return c.json({ error: 'Too many login attempts. Try again shortly.' }, 429);
   }
 
@@ -317,6 +317,10 @@ export async function loginAdminHandler(c: Context<{ Bindings: Env }>) {
   const password = body.password || '';
   if (!email || !password) {
     return c.json({ error: 'Email and password are required.' }, 400);
+  }
+
+  if (!(await checkPersistentRateLimit(c.env.DB, `login:email:${email}`, 6, 900))) {
+    return c.json({ error: 'Too many attempts for this account. Please wait 15 minutes.' }, 429);
   }
 
   const row = await c.env.DB.prepare(`SELECT * FROM admin_users WHERE email = ?`)
@@ -407,6 +411,10 @@ export async function logoutAdminHandler(c: Context<{ Bindings: Env }>) {
 export async function reauthAdminHandler(c: Context<{ Bindings: Env }>) {
   const auth = await requireAdmin(c);
   if (auth instanceof Response) return auth;
+  const ip = c.req.header('CF-Connecting-IP') || 'local';
+  if (!(await checkPersistentRateLimit(c.env.DB, `reauth:${auth.user.id}:${ip}`, 10, 900))) {
+    return c.json({ error: 'Too many verification attempts. Please wait 15 minutes.' }, 429);
+  }
 
   const body = (await c.req.json().catch(() => ({}))) as { password?: string; totpCode?: string };
   const row = await c.env.DB.prepare('SELECT * FROM admin_users WHERE id = ?')
@@ -454,6 +462,10 @@ export async function setup2faHandler(c: Context<{ Bindings: Env }>) {
 export async function enable2faHandler(c: Context<{ Bindings: Env }>) {
   const auth = await requireAdmin(c, { ownerOnly: true });
   if (auth instanceof Response) return auth;
+  const ip = c.req.header('CF-Connecting-IP') || 'local';
+  if (!(await checkPersistentRateLimit(c.env.DB, `2fa_enable:${auth.user.id}:${ip}`, 10, 900))) {
+    return c.json({ error: 'Too many 2FA verification attempts. Please wait 15 minutes.' }, 429);
+  }
 
   const body = (await c.req.json().catch(() => ({}))) as { code?: string };
   const row = await c.env.DB.prepare('SELECT totp_secret_encrypted FROM admin_users WHERE id = ?')

@@ -1,15 +1,18 @@
 import { Hono, type Context } from 'hono';
 import {
   getKarachiDateKey,
+  normalizeOrderLimits,
+  normalizePakistaniPhone,
   nowUtcIso,
   type AdminRole,
   type NtfySettings,
   type OrderFulfilmentStatus,
+  type OrderLimitsSettings,
   type PaymentStatus,
   type SiteBundle,
 } from '@ethereal/shared';
 import type { Env } from '../types.js';
-import { listProducts } from '../services/catalog.js';
+import { listProducts, readStoredOrderLimits, saveStoredOrderLimits } from '../services/catalog.js';
 import {
   bootstrapOwnerHandler,
   buildCookieString,
@@ -393,42 +396,33 @@ export function createAdminRoutes() {
     } | null;
 
     if (!body?.name?.trim()) return c.json({ error: 'Product name is required.' }, 400);
+    const pricePaisa = Number(body.pricePaisa);
+    if (!Number.isFinite(pricePaisa) || pricePaisa <= 0) {
+      return c.json({ error: 'Price must be a finite number greater than 0.' }, 400);
+    }
+    const salePricePaisa =
+      body.salePricePaisa !== null && body.salePricePaisa !== undefined
+        ? Number(body.salePricePaisa)
+        : null;
+    if (salePricePaisa !== null) {
+      if (!Number.isFinite(salePricePaisa) || salePricePaisa < 0) {
+        return c.json({ error: 'Sale price must be a finite non-negative number.' }, 400);
+      }
+      if (salePricePaisa >= Math.round(pricePaisa)) {
+        return c.json({ error: 'Sale price must be strictly lower than the regular price.' }, 400);
+      }
+    }
+    const costPaisa =
+      body.costPaisa !== null && body.costPaisa !== undefined ? Number(body.costPaisa) : null;
+    if (costPaisa !== null && (!Number.isFinite(costPaisa) || costPaisa < 0)) {
+      return c.json({ error: 'Cost price must be a finite non-negative number.' }, 400);
+    }
+
     const id = `prod-${randomHex(6)}`;
     const slug = slugify(body.slug || body.name);
     const sku = (body.sku || `ETH-${randomHex(3).toUpperCase()}`).trim();
     const now = nowUtcIso();
     const status = body.status || 'draft';
-
-    const stmts: D1PreparedStatement[] = [
-      c.env.DB.prepare(
-        `INSERT INTO products (
-          id, name, slug, description, price_paisa, sale_price_paisa, cost_paisa, sku,
-          tags_json, category_id, status, is_featured, specs_json, seo_title, seo_description, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).bind(
-        id,
-        body.name.trim(),
-        slug,
-        body.description ?? '',
-        Math.max(0, Math.round(Number(body.pricePaisa ?? 0))),
-        body.salePricePaisa !== null && body.salePricePaisa !== undefined
-          ? Math.max(0, Math.round(Number(body.salePricePaisa)))
-          : null,
-        body.costPaisa !== null && body.costPaisa !== undefined
-          ? Math.max(0, Math.round(Number(body.costPaisa)))
-          : null,
-        sku,
-        JSON.stringify(body.tags ?? []),
-        body.categoryId || null,
-        status,
-        body.isFeatured ? 1 : 0,
-        JSON.stringify(body.specs ?? ['240 GSM Premium Cotton', 'Oversized / Boxy Fit']),
-        body.seoTitle ?? `${body.name.trim()} — ETHEREAL`,
-        body.seoDescription ?? '',
-        now,
-        now
-      ),
-    ];
 
     const variants =
       body.variants && body.variants.length > 0
@@ -443,6 +437,47 @@ export function createAdminRoutes() {
           }));
 
     for (const v of variants) {
+      if (!v.size?.trim() || !v.sku?.trim()) {
+        return c.json({ error: 'Each variant must have a non-empty size and SKU.' }, 400);
+      }
+      const stock = Number(v.stock);
+      if (!Number.isFinite(stock) || stock < 0) {
+        return c.json({ error: `Variant "${v.size}" stock must be a finite non-negative number.` }, 400);
+      }
+      const threshold = v.lowStockThreshold !== undefined ? Number(v.lowStockThreshold) : 5;
+      if (!Number.isFinite(threshold) || threshold < 0) {
+        return c.json({ error: `Variant "${v.size}" low stock threshold must be non-negative.` }, 400);
+      }
+    }
+
+    const stmts: D1PreparedStatement[] = [
+      c.env.DB.prepare(
+        `INSERT INTO products (
+          id, name, slug, description, price_paisa, sale_price_paisa, cost_paisa, sku,
+          tags_json, category_id, status, is_featured, specs_json, seo_title, seo_description, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        id,
+        body.name.trim(),
+        slug,
+        body.description ?? '',
+        Math.round(pricePaisa),
+        salePricePaisa !== null ? Math.round(salePricePaisa) : null,
+        costPaisa !== null ? Math.round(costPaisa) : null,
+        sku,
+        JSON.stringify(body.tags ?? []),
+        body.categoryId || null,
+        status,
+        body.isFeatured ? 1 : 0,
+        JSON.stringify(body.specs ?? ['240 GSM Premium Cotton', 'Oversized / Boxy Fit']),
+        body.seoTitle ?? `${body.name.trim()} — ETHEREAL`,
+        body.seoDescription ?? '',
+        now,
+        now
+      ),
+    ];
+
+    for (const v of variants) {
       stmts.push(
         c.env.DB.prepare(
           `INSERT INTO product_variants (id, product_id, size, color, sku, stock, reserved_stock, sold_count, low_stock_threshold, is_active)
@@ -453,8 +488,8 @@ export function createAdminRoutes() {
           v.size.trim(),
           v.color || null,
           v.sku.trim(),
-          Math.max(0, Math.round(Number(v.stock ?? 0))),
-          Math.max(0, Math.round(Number(v.lowStockThreshold ?? 5))),
+          Math.round(Number(v.stock)),
+          Math.round(Number(v.lowStockThreshold ?? 5)),
           v.isActive === false ? 0 : 1
         )
       );
@@ -520,6 +555,43 @@ export function createAdminRoutes() {
     } | null;
 
     if (!body?.name?.trim()) return c.json({ error: 'Product name is required.' }, 400);
+    const pricePaisa = Number(body.pricePaisa);
+    if (!Number.isFinite(pricePaisa) || pricePaisa <= 0) {
+      return c.json({ error: 'Price must be a finite number greater than 0.' }, 400);
+    }
+    const salePricePaisa =
+      body.salePricePaisa !== null && body.salePricePaisa !== undefined
+        ? Number(body.salePricePaisa)
+        : null;
+    if (salePricePaisa !== null) {
+      if (!Number.isFinite(salePricePaisa) || salePricePaisa < 0) {
+        return c.json({ error: 'Sale price must be a finite non-negative number.' }, 400);
+      }
+      if (salePricePaisa >= Math.round(pricePaisa)) {
+        return c.json({ error: 'Sale price must be strictly lower than the regular price.' }, 400);
+      }
+    }
+    const costPaisa =
+      body.costPaisa !== null && body.costPaisa !== undefined ? Number(body.costPaisa) : null;
+    if (costPaisa !== null && (!Number.isFinite(costPaisa) || costPaisa < 0)) {
+      return c.json({ error: 'Cost price must be a finite non-negative number.' }, 400);
+    }
+    if (Array.isArray(body.variants)) {
+      for (const v of body.variants) {
+        if (!v.size?.trim() || !v.sku?.trim()) {
+          return c.json({ error: 'Each variant must have a non-empty size and SKU.' }, 400);
+        }
+        const stock = Number(v.stock);
+        if (!Number.isFinite(stock) || stock < 0) {
+          return c.json({ error: `Variant "${v.size}" stock must be a finite non-negative number.` }, 400);
+        }
+        const threshold = v.lowStockThreshold !== undefined ? Number(v.lowStockThreshold) : 5;
+        if (!Number.isFinite(threshold) || threshold < 0) {
+          return c.json({ error: `Variant "${v.size}" low stock threshold must be non-negative.` }, 400);
+        }
+      }
+    }
+
     const now = nowUtcIso();
 
     const stmts: D1PreparedStatement[] = [
@@ -533,13 +605,9 @@ export function createAdminRoutes() {
         body.name.trim(),
         slugify(body.slug || body.name),
         body.description ?? '',
-        Math.max(0, Math.round(Number(body.pricePaisa ?? 0))),
-        body.salePricePaisa !== null && body.salePricePaisa !== undefined
-          ? Math.max(0, Math.round(Number(body.salePricePaisa)))
-          : null,
-        body.costPaisa !== null && body.costPaisa !== undefined
-          ? Math.max(0, Math.round(Number(body.costPaisa)))
-          : null,
+        Math.round(pricePaisa),
+        salePricePaisa !== null ? Math.round(salePricePaisa) : null,
+        costPaisa !== null ? Math.round(costPaisa) : null,
         (body.sku || '').trim(),
         JSON.stringify(body.tags ?? []),
         body.categoryId || null,
@@ -576,8 +644,8 @@ export function createAdminRoutes() {
               v.size.trim(),
               v.color || null,
               v.sku.trim(),
-              Math.max(0, Math.round(Number(v.stock ?? 0))),
-              Math.max(0, Math.round(Number(v.lowStockThreshold ?? 5))),
+              Math.round(Number(v.stock)),
+              Math.round(Number(v.lowStockThreshold ?? 5)),
               v.isActive === false ? 0 : 1,
               v.id,
               id
@@ -594,8 +662,8 @@ export function createAdminRoutes() {
               v.size.trim(),
               v.color || null,
               v.sku.trim(),
-              Math.max(0, Math.round(Number(v.stock ?? 0))),
-              Math.max(0, Math.round(Number(v.lowStockThreshold ?? 5))),
+              Math.round(Number(v.stock)),
+              Math.round(Number(v.lowStockThreshold ?? 5)),
               v.isActive === false ? 0 : 1
             )
           );
@@ -769,7 +837,7 @@ export function createAdminRoutes() {
       const errors: string[] = [];
       if (!name) errors.push('Missing product name');
       if (!sku) errors.push('Missing SKU');
-      if (!Number.isFinite(pricePkr) || pricePkr < 0) errors.push('Invalid price_pkr');
+      if (!Number.isFinite(pricePkr) || pricePkr <= 0) errors.push('price_pkr must be greater than 0');
       if (sku && (skuSet.has(sku.toLowerCase()) || seenInFile.has(sku.toLowerCase()))) {
         errors.push(`Duplicate SKU "${sku}" (no silent overwrite allowed)`);
       }
@@ -780,12 +848,28 @@ export function createAdminRoutes() {
       const salePricePkr = saleRaw ? Number(saleRaw) : null;
       if (saleRaw && (!Number.isFinite(salePricePkr) || (salePricePkr as number) < 0)) {
         errors.push('Invalid sale_price_pkr');
+      } else if (
+        salePricePkr !== null &&
+        Number.isFinite(pricePkr) &&
+        pricePkr > 0 &&
+        salePricePkr >= pricePkr
+      ) {
+        errors.push('sale_price_pkr must be lower than price_pkr');
       }
       const tags = (row.tags || '')
         .split(',')
         .map((t) => t.trim())
         .filter(Boolean);
       const sizesStockRaw = (row.sizes_stock || '').trim();
+      if (sizesStockRaw) {
+        for (const pair of sizesStockRaw.split('|')) {
+          const [sz, st] = pair.split(':').map((p) => p.trim());
+          const stNum = Number(st);
+          if (!sz || !Number.isFinite(stNum) || !Number.isInteger(stNum) || stNum < 0) {
+            errors.push(`Invalid size:stock entry "${pair}"`);
+          }
+        }
+      }
 
       if (sku) seenInFile.add(sku.toLowerCase());
       return {
@@ -835,7 +919,16 @@ export function createAdminRoutes() {
     let importedCount = 0;
 
     for (const row of rows) {
-      if (!row.name?.trim() || !row.sku?.trim() || !Number.isFinite(row.pricePkr) || row.pricePkr < 0) continue;
+      const pricePkr = Number(row.pricePkr);
+      if (!row.name?.trim() || !row.sku?.trim() || !Number.isFinite(pricePkr) || pricePkr <= 0) {
+        return c.json({ error: `Invalid row "${row.name || row.sku || 'unknown'}": name, SKU, and positive price are required.` }, 400);
+      }
+      if (row.salePricePkr !== null && row.salePricePkr !== undefined) {
+        const sp = Number(row.salePricePkr);
+        if (!Number.isFinite(sp) || sp < 0 || sp >= pricePkr) {
+          return c.json({ error: `Invalid sale price on row "${row.sku}": must be non-negative and lower than regular price.` }, 400);
+        }
+      }
       const skuTrim = row.sku.trim();
       const dup = await c.env.DB.prepare(`SELECT id FROM products WHERE LOWER(sku) = LOWER(?)`)
         .bind(skuTrim)
@@ -845,8 +938,8 @@ export function createAdminRoutes() {
       const id = `prod-${randomHex(6)}`;
       const slug = slugify(row.slug || row.name);
       const salePricePaisa =
-        row.salePricePkr !== null && row.salePricePkr !== undefined && Number.isFinite(row.salePricePkr) && row.salePricePkr >= 0
-          ? Math.round(row.salePricePkr * 100)
+        row.salePricePkr !== null && row.salePricePkr !== undefined
+          ? Math.round(Number(row.salePricePkr) * 100)
           : null;
       const tagsList = Array.isArray(row.tags)
         ? row.tags.map((t) => String(t).trim()).filter(Boolean)
@@ -858,10 +951,11 @@ export function createAdminRoutes() {
       if (row.sizesStock && row.sizesStock.trim()) {
         for (const pair of row.sizesStock.split('|')) {
           const [sz, st] = pair.split(':').map((p) => p.trim());
-          const stockNum = Math.max(0, Math.round(Number(st ?? 0)));
-          if (sz && Number.isFinite(stockNum)) {
-            parsedVariants.push({ size: sz, stock: stockNum });
+          const stockNum = Number(st);
+          if (!sz || !Number.isFinite(stockNum) || !Number.isInteger(stockNum) || stockNum < 0) {
+            return c.json({ error: `Invalid size:stock entry "${pair}" on row "${skuTrim}".` }, 400);
           }
+          parsedVariants.push({ size: sz, stock: stockNum });
         }
       }
       if (parsedVariants.length === 0) {
@@ -926,13 +1020,31 @@ export function createAdminRoutes() {
     if (!body.productId || !body.reviewerName?.trim() || !body.comment?.trim()) {
       return c.json({ error: 'Product, reviewer name, and comment are required.' }, 400);
     }
+    const reviewerName = body.reviewerName.trim();
+    const comment = body.comment.trim();
+    if (reviewerName.length > 80) {
+      return c.json({ error: 'Reviewer name must be 80 characters or fewer.' }, 400);
+    }
+    if (comment.length > 1000) {
+      return c.json({ error: 'Review comment must be 1000 characters or fewer.' }, 400);
+    }
+    const productExists = await c.env.DB.prepare(`SELECT id FROM products WHERE id = ?`)
+      .bind(body.productId)
+      .first<{ id: string }>();
+    if (!productExists) {
+      return c.json({ error: 'Selected product was not found.' }, 404);
+    }
+    const rawRating = body.rating !== undefined ? Number(body.rating) : 5;
+    if (!Number.isFinite(rawRating) || rawRating < 1 || rawRating > 5) {
+      return c.json({ error: 'Rating must be between 1 and 5.' }, 400);
+    }
     const id = `rev-${randomHex(6)}`;
-    const rating = Math.min(5, Math.max(1, Math.round(Number(body.rating ?? 5))));
+    const rating = Math.round(rawRating);
     await c.env.DB.prepare(
       `INSERT INTO product_reviews (id, product_id, reviewer_name, rating, comment, verified_purchase, is_approved, created_at)
        VALUES (?, ?, ?, ?, ?, 1, ?, ?)`
     )
-      .bind(id, body.productId, body.reviewerName.trim(), rating, body.comment.trim(), body.isApproved ? 1 : 0, nowUtcIso())
+      .bind(id, body.productId, reviewerName, rating, comment, body.isApproved ? 1 : 0, nowUtcIso())
       .run();
     await recordAuditLog(c.env, auth.user.id, auth.user.email, 'review_created', 'product_review', id);
     return c.json({ id }, 201);
@@ -1262,25 +1374,31 @@ export function createAdminRoutes() {
     }
 
     const now = nowUtcIso();
-    const stmts: D1PreparedStatement[] = [
-      c.env.DB.prepare(
-        `UPDATE orders
-         SET fulfilment_status = ?,
-             cancellation_reason = CASE WHEN ? = 'Cancelled' THEN COALESCE(?, cancellation_reason) ELSE cancellation_reason END,
-             delivered_at = CASE WHEN ? = 'Delivered' THEN COALESCE(delivered_at, ?) ELSE delivered_at END
-         WHERE id = ?`
-      ).bind(nextStatus, nextStatus, body.reason?.trim() || 'Cancelled by owner', nextStatus, now, id),
-    ];
 
-    if (nextStatus === 'Cancelled' && order.fulfilmentStatus !== 'Cancelled') {
+    if (nextStatus === 'Cancelled') {
+      // Atomic transition guard prevents concurrent customer/admin double-cancel stock restore
+      const transitionRes = await c.env.DB.prepare(
+        `UPDATE orders
+         SET fulfilment_status = 'Cancelled',
+             cancellation_reason = COALESCE(?, cancellation_reason)
+         WHERE id = ? AND fulfilment_status != 'Cancelled'`
+      )
+        .bind(body.reason?.trim() || 'Cancelled by owner', id)
+        .run();
+
+      if (Number(transitionRes.meta?.changes ?? 0) !== 1) {
+        return c.json({ error: 'Order is already cancelled or was modified concurrently.' }, 409);
+      }
+
+      const restoreStmts: D1PreparedStatement[] = [];
       for (const item of order.items) {
         if (item.variantId && item.productId) {
-          stmts.push(
+          restoreStmts.push(
             c.env.DB.prepare(
               `UPDATE product_variants SET stock = stock + ?, sold_count = MAX(0, sold_count - ?) WHERE id = ?`
             ).bind(item.quantity, item.quantity, item.variantId)
           );
-          stmts.push(
+          restoreStmts.push(
             c.env.DB.prepare(
               `INSERT INTO stock_movements (id, variant_id, product_id, delta, reason, actor, reference_id, created_at)
                VALUES (?, ?, ?, ?, 'admin_cancel', ?, ?, ?)`
@@ -1288,14 +1406,26 @@ export function createAdminRoutes() {
           );
         }
       }
-      stmts.push(
+      restoreStmts.push(
         c.env.DB.prepare(
           `UPDATE daily_aggregates SET cancelled_count = cancelled_count + 1, updated_at = ? WHERE date_karachi = ?`
         ).bind(now, getKarachiDateKey(order.receivedAt))
       );
+      await c.env.DB.batch(restoreStmts);
+    } else {
+      const updateRes = await c.env.DB.prepare(
+        `UPDATE orders
+         SET fulfilment_status = ?,
+             delivered_at = CASE WHEN ? = 'Delivered' THEN COALESCE(delivered_at, ?) ELSE delivered_at END
+         WHERE id = ? AND fulfilment_status != 'Cancelled'`
+      )
+        .bind(nextStatus, nextStatus, now, id)
+        .run();
+      if (Number(updateRes.meta?.changes ?? 0) !== 1) {
+        return c.json({ error: 'Order was cancelled concurrently and cannot be re-opened.' }, 409);
+      }
     }
 
-    await c.env.DB.batch(stmts);
     await recordAuditLog(c.env, auth.user.id, auth.user.email, 'order_status_updated', 'order', id, {
       from: order.fulfilmentStatus,
       to: nextStatus,
@@ -1696,8 +1826,20 @@ export function createAdminRoutes() {
   admin.get('/coupons', async (c) => {
     const auth = await requireAdmin(c, { allowedRoles: ['Admin'] });
     if (auth instanceof Response) return auth;
-    const { results } = await c.env.DB.prepare(`SELECT * FROM coupons ORDER BY created_at DESC`).all();
-    return c.json({ coupons: results });
+    try {
+      const { results } = await c.env.DB.prepare(
+        `SELECT c.*, COALESCE(cl.per_customer_limit, 1) AS per_customer_limit
+         FROM coupons c
+         LEFT JOIN coupon_limits cl ON cl.coupon_id = c.id
+         ORDER BY c.created_at DESC`
+      ).all();
+      return c.json({ coupons: results });
+    } catch {
+      const { results } = await c.env.DB.prepare(
+        `SELECT *, 1 AS per_customer_limit FROM coupons ORDER BY created_at DESC`
+      ).all();
+      return c.json({ coupons: results });
+    }
   });
 
   admin.post('/coupons', async (c) => {
@@ -1709,27 +1851,53 @@ export function createAdminRoutes() {
       discountValue?: number;
       minSpendPaisa?: number;
       maxUses?: number | null;
+      perCustomerLimit?: number | null;
       expiresAt?: string | null;
       isActive?: boolean;
     };
     const code = (body.code || '').trim().toUpperCase();
-    if (!code) return c.json({ error: 'Coupon code is required.' }, 400);
+    if (!code || code.length > 40) return c.json({ error: 'Valid coupon code (1–40 chars) is required.' }, 400);
     const discountType = body.discountType || 'percentage';
     if (!['percentage', 'fixed', 'free_shipping'].includes(discountType)) {
       return c.json({ error: 'Invalid discount type.' }, 400);
     }
-    const discountValue = Math.max(0, Math.round(Number(body.discountValue ?? 0)));
+    const rawValue = body.discountValue !== undefined ? Number(body.discountValue) : 0;
+    if (!Number.isFinite(rawValue) || rawValue < 0) {
+      return c.json({ error: 'Coupon discount value must be a finite non-negative number.' }, 400);
+    }
+    const discountValue = Math.round(rawValue);
     if (discountType === 'percentage' && (discountValue <= 0 || discountValue > 100)) {
       return c.json({ error: 'Percentage coupon value must be between 1 and 100.' }, 400);
     }
     if (discountType === 'fixed' && discountValue <= 0) {
       return c.json({ error: 'Fixed discount coupon amount must be positive.' }, 400);
     }
+    const rawMinSpend = body.minSpendPaisa !== undefined ? Number(body.minSpendPaisa) : 0;
+    if (!Number.isFinite(rawMinSpend) || rawMinSpend < 0) {
+      return c.json({ error: 'Minimum spend must be a finite non-negative number.' }, 400);
+    }
+    let maxUses: number | null = null;
+    if (body.maxUses !== null && body.maxUses !== undefined) {
+      const rawMax = Number(body.maxUses);
+      if (!Number.isFinite(rawMax) || !Number.isInteger(rawMax) || rawMax < 1) {
+        return c.json({ error: 'Max uses must be a whole number of at least 1.' }, 400);
+      }
+      maxUses = rawMax;
+    }
+    let perCustomerLimit = 1;
+    if (body.perCustomerLimit !== null && body.perCustomerLimit !== undefined) {
+      const rawPerCust = Number(body.perCustomerLimit);
+      if (!Number.isFinite(rawPerCust) || !Number.isInteger(rawPerCust) || rawPerCust < 1 || rawPerCust > 50) {
+        return c.json({ error: 'Per-customer limit must be a whole number between 1 and 50.' }, 400);
+      }
+      perCustomerLimit = rawPerCust;
+    }
     if (body.expiresAt && Number.isNaN(Date.parse(body.expiresAt))) {
       return c.json({ error: 'Invalid coupon expiry timestamp.' }, 400);
     }
 
     const id = `cpn-${randomHex(6)}`;
+    const now = nowUtcIso();
     try {
       await c.env.DB.prepare(
         `INSERT INTO coupons (id, code, discount_type, discount_value, min_spend_paisa, max_uses, used_count, expires_at, is_active, created_at)
@@ -1740,17 +1908,28 @@ export function createAdminRoutes() {
           code,
           discountType,
           discountValue,
-          Math.max(0, Math.round(Number(body.minSpendPaisa ?? 0))),
-          body.maxUses !== null && body.maxUses !== undefined ? Math.max(1, Math.round(Number(body.maxUses))) : null,
+          Math.round(rawMinSpend),
+          maxUses,
           body.expiresAt || null,
           body.isActive === false ? 0 : 1,
-          nowUtcIso()
+          now
         )
         .run();
     } catch {
       return c.json({ error: 'Coupon code already exists.' }, 409);
     }
-    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'coupon_created', 'coupon', id, { code });
+    try {
+      await c.env.DB.prepare(
+        `INSERT INTO coupon_limits (coupon_id, per_customer_limit, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(coupon_id) DO UPDATE SET per_customer_limit = excluded.per_customer_limit, updated_at = excluded.updated_at`
+      )
+        .bind(id, perCustomerLimit, now)
+        .run();
+    } catch {
+      // Graceful fallback before 0003 migration is applied
+    }
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'coupon_created', 'coupon', id, { code, perCustomerLimit });
     return c.json({ id }, 201);
   });
 
@@ -1769,34 +1948,64 @@ export function createAdminRoutes() {
       discountValue?: number;
       minSpendPaisa?: number;
       maxUses?: number | null;
+      perCustomerLimit?: number | null;
       expiresAt?: string | null;
       isActive?: boolean;
     };
 
     const nextCode = body.code !== undefined ? body.code.trim().toUpperCase() : String(existing.code);
-    if (!nextCode) return c.json({ error: 'Coupon code is required.' }, 400);
+    if (!nextCode || nextCode.length > 40) return c.json({ error: 'Valid coupon code (1–40 chars) is required.' }, 400);
     const nextType = body.discountType ?? (String(existing.discount_type) as 'percentage' | 'fixed' | 'free_shipping');
     if (!['percentage', 'fixed', 'free_shipping'].includes(nextType)) {
       return c.json({ error: 'Invalid discount type.' }, 400);
     }
-    const nextValue =
-      body.discountValue !== undefined ? Math.max(0, Math.round(Number(body.discountValue))) : Number(existing.discount_value);
+    let nextValue = Number(existing.discount_value);
+    if (body.discountValue !== undefined) {
+      const rawVal = Number(body.discountValue);
+      if (!Number.isFinite(rawVal) || rawVal < 0) {
+        return c.json({ error: 'Coupon discount value must be a finite non-negative number.' }, 400);
+      }
+      nextValue = Math.round(rawVal);
+    }
     if (nextType === 'percentage' && (nextValue <= 0 || nextValue > 100)) {
       return c.json({ error: 'Percentage coupon value must be between 1 and 100.' }, 400);
     }
     if (nextType === 'fixed' && nextValue <= 0) {
       return c.json({ error: 'Fixed discount coupon amount must be positive.' }, 400);
     }
-    const nextMinSpend =
-      body.minSpendPaisa !== undefined ? Math.max(0, Math.round(Number(body.minSpendPaisa))) : Number(existing.min_spend_paisa);
-    const nextMaxUses =
-      body.maxUses !== undefined
-        ? body.maxUses === null
-          ? null
-          : Math.max(1, Math.round(Number(body.maxUses)))
-        : existing.max_uses !== null && existing.max_uses !== undefined
-          ? Number(existing.max_uses)
-          : null;
+    let nextMinSpend = Number(existing.min_spend_paisa);
+    if (body.minSpendPaisa !== undefined) {
+      const rawMin = Number(body.minSpendPaisa);
+      if (!Number.isFinite(rawMin) || rawMin < 0) {
+        return c.json({ error: 'Minimum spend must be a finite non-negative number.' }, 400);
+      }
+      nextMinSpend = Math.round(rawMin);
+    }
+    const usedCount = Number(existing.used_count ?? 0);
+    let nextMaxUses: number | null =
+      existing.max_uses !== null && existing.max_uses !== undefined ? Number(existing.max_uses) : null;
+    if (body.maxUses !== undefined) {
+      if (body.maxUses === null) {
+        nextMaxUses = null;
+      } else {
+        const rawMax = Number(body.maxUses);
+        if (!Number.isFinite(rawMax) || !Number.isInteger(rawMax) || rawMax < 1) {
+          return c.json({ error: 'Max uses must be a whole number of at least 1.' }, 400);
+        }
+        if (rawMax < usedCount) {
+          return c.json({ error: `Max uses cannot be less than current used count (${usedCount}).` }, 400);
+        }
+        nextMaxUses = rawMax;
+      }
+    }
+    let nextPerCustomer: number | null = null;
+    if (body.perCustomerLimit !== undefined && body.perCustomerLimit !== null) {
+      const rawPerCust = Number(body.perCustomerLimit);
+      if (!Number.isFinite(rawPerCust) || !Number.isInteger(rawPerCust) || rawPerCust < 1 || rawPerCust > 50) {
+        return c.json({ error: 'Per-customer limit must be a whole number between 1 and 50.' }, 400);
+      }
+      nextPerCustomer = rawPerCust;
+    }
     const nextExpiresAt =
       body.expiresAt !== undefined
         ? body.expiresAt || null
@@ -1819,6 +2028,19 @@ export function createAdminRoutes() {
     } catch {
       return c.json({ error: 'Coupon code already exists.' }, 409);
     }
+    if (nextPerCustomer !== null) {
+      try {
+        await c.env.DB.prepare(
+          `INSERT INTO coupon_limits (coupon_id, per_customer_limit, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(coupon_id) DO UPDATE SET per_customer_limit = excluded.per_customer_limit, updated_at = excluded.updated_at`
+        )
+          .bind(id, nextPerCustomer, nowUtcIso())
+          .run();
+      } catch {
+        // Graceful fallback before 0003 migration is applied
+      }
+    }
     await recordAuditLog(c.env, auth.user.id, auth.user.email, 'coupon_updated', 'coupon', id, {
       code: nextCode,
       isActive: nextActive === 1,
@@ -1831,6 +2053,11 @@ export function createAdminRoutes() {
     if (auth instanceof Response) return auth;
     const id = c.req.param('id');
     await c.env.DB.prepare(`DELETE FROM coupons WHERE id = ?`).bind(id).run();
+    try {
+      await c.env.DB.prepare(`DELETE FROM coupon_limits WHERE coupon_id = ?`).bind(id).run();
+    } catch {
+      // Graceful fallback before 0003 migration is applied
+    }
     await recordAuditLog(c.env, auth.user.id, auth.user.email, 'coupon_deleted', 'coupon', id);
     return c.json({ ok: true });
   });
@@ -1863,8 +2090,24 @@ export function createAdminRoutes() {
   admin.put('/site/draft', async (c) => {
     const auth = await requireAdmin(c, { allowedRoles: ['Admin'] });
     if (auth instanceof Response) return auth;
-    const body = (await c.req.json().catch(() => null)) as { bundle?: SiteBundle; note?: string } | null;
-    if (!body?.bundle) return c.json({ error: 'Site bundle payload is required.' }, 400);
+    const MAX_DRAFT_BYTES = 2 * 1024 * 1024;
+    const contentLen = Number(c.req.header('content-length') || '0');
+    if (Number.isFinite(contentLen) && contentLen > MAX_DRAFT_BYTES) {
+      return c.json({ error: 'Site draft payload exceeds the 2 MB limit.' }, 413);
+    }
+    const rawText = await c.req.text();
+    if (new TextEncoder().encode(rawText).byteLength > MAX_DRAFT_BYTES) {
+      return c.json({ error: 'Site draft payload exceeds the 2 MB limit.' }, 413);
+    }
+    let body: { bundle?: SiteBundle; note?: string } | null = null;
+    try {
+      body = JSON.parse(rawText) as { bundle?: SiteBundle; note?: string };
+    } catch {
+      return c.json({ error: 'Invalid JSON payload.' }, 400);
+    }
+    if (!body?.bundle || typeof body.bundle !== 'object' || !Array.isArray(body.bundle.pages)) {
+      return c.json({ error: 'Valid site bundle payload with a pages array is required.' }, 400);
+    }
 
     const now = nowUtcIso();
     const draftRow = await c.env.DB.prepare(
@@ -1872,9 +2115,11 @@ export function createAdminRoutes() {
     ).first<{ id: string; version_number: number }>();
 
     const existingNtfy = body.bundle.ntfy ? undefined : await readStoredNtfySettings(c.env);
+    const existingOrderLimits = body.bundle.orderLimits ? undefined : await readStoredOrderLimits(c.env);
     const nextBundle: SiteBundle = {
       ...body.bundle,
       ...(body.bundle.ntfy ? {} : { ntfy: existingNtfy }),
+      ...(body.bundle.orderLimits ? {} : { orderLimits: existingOrderLimits }),
       status: 'draft',
     };
 
@@ -2149,7 +2394,8 @@ export function createAdminRoutes() {
     const { results: paymentMethods } = await c.env.DB.prepare(`SELECT * FROM payment_methods`).all();
     const ntfy = await readStoredNtfySettings(c.env);
     const ntfyMeta = getNtfyAdminMeta(c.env);
-    return c.json({ flags, shippingZones, paymentMethods, ntfy, ntfyMeta });
+    const orderLimits = await readStoredOrderLimits(c.env);
+    return c.json({ flags, shippingZones, paymentMethods, ntfy, ntfyMeta, orderLimits });
   });
 
   admin.put('/settings/feature-flags', async (c) => {
@@ -2195,8 +2441,17 @@ export function createAdminRoutes() {
       if (!z.name?.trim()) {
         return c.json({ error: 'Each shipping zone must have a name.' }, 400);
       }
-      const minDays = Math.max(1, Math.round(Number(z.estimatedDaysMin)));
-      const maxDays = Math.max(minDays, Math.round(Number(z.estimatedDaysMax)));
+      const ratePaisa = Number(z.ratePaisa);
+      if (!Number.isFinite(ratePaisa) || ratePaisa < 0) {
+        return c.json({ error: `Shipping zone "${z.name}" rate must be a finite non-negative number.` }, 400);
+      }
+      const rawMinDays = Number(z.estimatedDaysMin);
+      const rawMaxDays = Number(z.estimatedDaysMax);
+      if (!Number.isFinite(rawMinDays) || rawMinDays < 1 || !Number.isFinite(rawMaxDays) || rawMaxDays < rawMinDays) {
+        return c.json({ error: `Shipping zone "${z.name}" estimated days must be valid positive numbers (max >= min).` }, 400);
+      }
+      const minDays = Math.round(rawMinDays);
+      const maxDays = Math.round(rawMaxDays);
       await c.env.DB.prepare(
         `INSERT INTO shipping_zones (id, name, city_match, rate_paisa, estimated_days_min, estimated_days_max, estimate_disclaimer, is_default, is_active)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -2214,7 +2469,7 @@ export function createAdminRoutes() {
           z.id || `zone-${randomHex(4)}`,
           z.name.trim(),
           z.cityMatch?.trim() || null,
-          Math.max(0, Math.round(Number(z.ratePaisa))),
+          Math.round(ratePaisa),
           minDays,
           maxDays,
           z.estimateDisclaimer || 'Estimated delivery window (not guaranteed)',
@@ -2346,6 +2601,102 @@ export function createAdminRoutes() {
     });
 
     return c.json({ ok: true, ntfy: normalized, ntfyMeta: meta });
+  });
+
+  admin.put('/settings/order-limits', async (c) => {
+    const auth = await requireAdmin(c, { ownerOnly: true });
+    if (auth instanceof Response) return auth;
+    const body = (await c.req.json().catch(() => null)) as Partial<OrderLimitsSettings> | null;
+    if (!body || typeof body !== 'object') {
+      return c.json({ error: 'Order limits payload is required.' }, 400);
+    }
+    const next = normalizeOrderLimits(body);
+    await saveStoredOrderLimits(c.env, next);
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'order_limits_updated', 'order_limits', null, next as unknown as Record<string, unknown>);
+    return c.json({ ok: true, orderLimits: next });
+  });
+
+  // --- Abuse Blocklist (Phones / IPs) ---
+  admin.get('/security/blocklist', async (c) => {
+    const auth = await requireAdmin(c, { allowedRoles: ['Owner', 'Admin'] });
+    if (auth instanceof Response) return auth;
+    try {
+      const { results } = await c.env.DB.prepare(
+        `SELECT id, type, type AS kind, value, reason, created_by, created_at FROM abuse_blocklist ORDER BY created_at DESC LIMIT 200`
+      ).all<Record<string, unknown>>();
+      return c.json({ entries: results, tableReady: true });
+    } catch {
+      return c.json({ entries: [], tableReady: false });
+    }
+  });
+
+  admin.post('/security/blocklist', async (c) => {
+    const auth = await requireAdmin(c, { allowedRoles: ['Owner', 'Admin'] });
+    if (auth instanceof Response) return auth;
+    const body = (await c.req.json().catch(() => ({}))) as {
+      kind?: 'phone' | 'ip';
+      type?: 'phone' | 'ip';
+      phone?: string;
+      ip?: string;
+      value?: string;
+      reason?: string;
+    };
+    const kind = (body.type ?? body.kind) === 'ip' ? 'ip' : 'phone';
+    const rawVal = String(kind === 'ip' ? (body.ip ?? body.value ?? '') : (body.phone ?? body.value ?? '')).trim();
+    if (!rawVal) {
+      return c.json({ error: `Please provide a ${kind === 'ip' ? 'valid IP address' : 'Pakistani phone number'}.` }, 400);
+    }
+    let normalizedValue = rawVal;
+    if (kind === 'phone') {
+      const norm = normalizePakistaniPhone(rawVal);
+      if (!/^03\d{9}$/.test(norm)) {
+        return c.json({ error: 'Enter a valid Pakistani mobile number (e.g. 03XX-XXXXXXX).' }, 400);
+      }
+      normalizedValue = norm;
+    } else {
+      if (rawVal.length > 64 || !/^[0-9a-fA-F.:]+$/.test(rawVal)) {
+        return c.json({ error: 'Enter a valid IPv4 or IPv6 address.' }, 400);
+      }
+    }
+    const reason = String(body.reason || 'Blocked by store admin').trim().slice(0, 200);
+    const id = `blk-${randomHex(6)}`;
+    const now = nowUtcIso();
+    try {
+      await c.env.DB.prepare(
+        `INSERT INTO abuse_blocklist (id, type, value, reason, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+        .bind(id, kind, normalizedValue, reason, auth.user.email, now)
+        .run();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.toLowerCase().includes('unique')) {
+        return c.json({ error: `This ${kind} is already blocked.` }, 409);
+      }
+      if (msg.toLowerCase().includes('no such table')) {
+        return c.json({ error: 'Apply migration 0003_anti_abuse_and_limits.sql to enable the blocklist.' }, 503);
+      }
+      return c.json({ error: 'Could not add blocklist entry.' }, 500);
+    }
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'abuse_blocklist_added', 'abuse_blocklist', id, {
+      type: kind,
+      value: normalizedValue,
+      reason,
+    });
+    return c.json({ id, type: kind, kind, value: normalizedValue, reason, created_by: auth.user.email, created_at: now }, 201);
+  });
+
+  admin.delete('/security/blocklist/:id', async (c) => {
+    const auth = await requireAdmin(c, { allowedRoles: ['Owner', 'Admin'] });
+    if (auth instanceof Response) return auth;
+    const id = c.req.param('id');
+    try {
+      await c.env.DB.prepare(`DELETE FROM abuse_blocklist WHERE id = ?`).bind(id).run();
+    } catch {
+      return c.json({ error: 'Blocklist table is not ready yet.' }, 503);
+    }
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'abuse_blocklist_removed', 'abuse_blocklist', id);
+    return c.json({ deleted: true });
   });
 
   admin.post('/notifications/ntfy/test', async (c) => {
