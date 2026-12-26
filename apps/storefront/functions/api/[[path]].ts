@@ -31,8 +31,55 @@ export function normalizeUpstreamOrigin(raw: string | undefined): string {
   return withoutTrailing || DEFAULT_UPSTREAM_ORIGIN;
 }
 
-export function isAllowedProxyPath(pathname: string): boolean {
-  return pathname === '/api/health' || pathname.startsWith('/api/storefront/');
+function isUnsafeMediaKey(value: string): boolean {
+  const lower = value.toLowerCase();
+  return (
+    lower.includes('..') ||
+    lower.includes('\\') ||
+    lower.includes('\0') ||
+    lower.startsWith('/') ||
+    lower.startsWith('proofs/') ||
+    lower === 'proofs' ||
+    lower.includes('/proofs/')
+  );
+}
+
+function isSafeMediaObjectPath(pathname: string): boolean {
+  const prefix = '/api/media/object/';
+  if (!pathname.startsWith(prefix)) return false;
+  const rawKey = pathname.slice(prefix.length);
+  if (!rawKey) return false;
+
+  if (isUnsafeMediaKey(rawKey)) return false;
+
+  let current = rawKey;
+  for (let i = 0; i < 3; i++) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(current);
+    } catch {
+      return false;
+    }
+    if (isUnsafeMediaKey(decoded)) return false;
+    if (decoded === current) break;
+    current = decoded;
+  }
+
+  return true;
+}
+
+export function isAllowedProxyPath(pathname: string, method = 'GET'): boolean {
+  if (pathname === '/api/health' || pathname.startsWith('/api/storefront/')) {
+    return true;
+  }
+  const upperMethod = method.toUpperCase();
+  if (pathname.startsWith('/api/media/object/')) {
+    if (upperMethod !== 'GET' && upperMethod !== 'HEAD') {
+      return false;
+    }
+    return isSafeMediaObjectPath(pathname);
+  }
+  return false;
 }
 
 function jsonResponse(body: Record<string, string>, status: number): Response {
@@ -49,7 +96,7 @@ export async function handleApiProxy(context: PagesFunctionContext): Promise<Res
   const { request, env } = context;
   const requestUrl = new URL(request.url);
 
-  if (!isAllowedProxyPath(requestUrl.pathname)) {
+  if (!isAllowedProxyPath(requestUrl.pathname, request.method)) {
     return jsonResponse({ error: 'Not found' }, 404);
   }
 

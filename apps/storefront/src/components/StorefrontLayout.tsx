@@ -32,6 +32,8 @@ export function StorefrontLayout({
   const [searchText, setSearchText] = useState('');
   const [newsletterEmail, setNewsletterEmail] = useState('');
   const [newsletterStatus, setNewsletterStatus] = useState<string | null>(null);
+  const [failedDesktopLogoSrc, setFailedDesktopLogoSrc] = useState<string | null>(null);
+  const [failedMobileLogoSrc, setFailedMobileLogoSrc] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
 
@@ -44,6 +46,14 @@ export function StorefrontLayout({
     bundle.header.mobileLogoMediaId && bundle.header.mobileLogoMediaId !== 'media-logo-star'
       ? resolveMediaUrl(bundle.header.mobileLogoMediaId, true)
       : customDesktopLogo;
+  const desktopLogoSrc = customDesktopLogo
+    ? optimizeCloudinaryDeliveryUrl(customDesktopLogo, 400)
+    : null;
+  const mobileLogoSrc = customMobileLogo || customDesktopLogo
+    ? optimizeCloudinaryDeliveryUrl(customMobileLogo || customDesktopLogo || '', 400)
+    : null;
+  const showDesktopLogo = Boolean(desktopLogoSrc && failedDesktopLogoSrc !== desktopLogoSrc);
+  const showMobileLogo = Boolean(mobileLogoSrc && failedMobileLogoSrc !== mobileLogoSrc);
 
   useEffect(() => {
     const existing = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
@@ -226,27 +236,33 @@ export function StorefrontLayout({
             style={{ fontFamily: bundle.theme.fontHeading }}
             className="text-xl sm:text-2xl tracking-[0.18em] uppercase text-white font-medium whitespace-nowrap flex items-center"
           >
-            {customDesktopLogo || customMobileLogo ? (
+            {showDesktopLogo || showMobileLogo ? (
               <>
-                {customDesktopLogo && (
+                {showDesktopLogo ? (
                   <img
-                    src={optimizeCloudinaryDeliveryUrl(customDesktopLogo, 400)}
+                    src={desktopLogoSrc!}
                     alt={t('brand.name', 'ETHEREAL')}
                     loading="eager"
                     decoding="sync"
+                    onError={() => setFailedDesktopLogoSrc(desktopLogoSrc)}
                     style={{ height: `${bundle.theme.logoHeightPx}px` }}
                     className="hidden md:block w-auto object-contain"
                   />
+                ) : (
+                  <span className="hidden md:inline">{t('brand.name', 'ETHEREAL')}</span>
                 )}
-                {(customMobileLogo || customDesktopLogo) && (
+                {showMobileLogo ? (
                   <img
-                    src={optimizeCloudinaryDeliveryUrl(customMobileLogo || customDesktopLogo || '', 400)}
+                    src={mobileLogoSrc!}
                     alt={t('brand.name', 'ETHEREAL')}
                     loading="eager"
                     decoding="sync"
+                    onError={() => setFailedMobileLogoSrc(mobileLogoSrc)}
                     style={{ height: `${bundle.theme.logoHeightPx}px` }}
                     className="block md:hidden w-auto object-contain"
                   />
+                ) : (
+                  <span className="inline md:hidden">{t('brand.name', 'ETHEREAL')}</span>
                 )}
               </>
             ) : (

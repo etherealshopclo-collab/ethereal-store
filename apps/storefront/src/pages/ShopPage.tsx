@@ -5,7 +5,7 @@ import { useStore } from '../context/StoreContext';
 import { ProductCard } from '../components/ProductCard';
 import { PageSectionRenderer } from '../components/PageSectionRenderer';
 import { usePageSeo } from '../components/usePageSeo';
-import { optimizeCloudinaryDeliveryUrl } from '../utils/media';
+import { SafeBannerImage, optimizeCloudinaryDeliveryUrl } from '../components/MediaImage';
 
 export function ShopPage() {
   const { bundle, products, categories, loading, resolveMediaUrl, t } = useStore();
@@ -76,7 +76,7 @@ export function ShopPage() {
         {(bannerDesktop || bannerMobile) && (
           <div className="absolute inset-0 pointer-events-none select-none">
             {bannerDesktop && (
-              <img
+              <SafeBannerImage
                 src={optimizeCloudinaryDeliveryUrl(bannerDesktop, 1200)}
                 alt=""
                 aria-hidden="true"
@@ -86,7 +86,7 @@ export function ShopPage() {
               />
             )}
             {(bannerMobile || bannerDesktop) && (
-              <img
+              <SafeBannerImage
                 src={optimizeCloudinaryDeliveryUrl(bannerMobile || bannerDesktop || '', 1200)}
                 alt=""
                 aria-hidden="true"

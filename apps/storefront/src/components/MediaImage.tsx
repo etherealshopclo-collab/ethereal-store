@@ -1,9 +1,28 @@
-import { useState } from 'react';
+import { useState, type ImgHTMLAttributes } from 'react';
 import { ImageOff } from 'lucide-react';
 import { resolveAssetUrl } from '../context/StoreContext';
 import { optimizeCloudinaryDeliveryUrl } from '../utils/media';
 
 export { optimizeCloudinaryDeliveryUrl };
+
+export function SafeBannerImage({ src, onError, ...props }: ImgHTMLAttributes<HTMLImageElement>) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+
+  if (!src || failedSrc === src) {
+    return null;
+  }
+
+  return (
+    <img
+      {...props}
+      src={src}
+      onError={(e) => {
+        setFailedSrc(src);
+        onError?.(e);
+      }}
+    />
+  );
+}
 
 interface MediaImageProps {
   src: string | null | undefined;

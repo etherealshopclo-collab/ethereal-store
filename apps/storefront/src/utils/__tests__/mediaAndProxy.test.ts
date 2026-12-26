@@ -56,18 +56,64 @@ describe('Cloudflare Pages /api/* proxy function', () => {
     );
   });
 
-  it('allows only /api/storefront/* and /api/health and rejects /api/admin/*', async () => {
+  it('allows only /api/storefront/*, /api/health, and safe GET/HEAD /api/media/object/* while rejecting /api/admin/*', async () => {
     expect(isAllowedProxyPath('/api/health')).toBe(true);
     expect(isAllowedProxyPath('/api/storefront/bootstrap')).toBe(true);
     expect(isAllowedProxyPath('/api/storefront/checkout')).toBe(true);
     expect(isAllowedProxyPath('/api/admin/products')).toBe(false);
-    expect(isAllowedProxyPath('/api/media/object/x')).toBe(false);
+    expect(isAllowedProxyPath('/api/media/object/x')).toBe(true);
+
+    // Seeded public media assets allowed for GET & HEAD
+    const seededPaths = [
+      '/api/media/object/seed%2Fbanner-cart.svg',
+      '/api/media/object/seed%2Fbanner-shop.svg',
+      '/api/media/object/seed%2Fbg-pdp.svg',
+      '/api/media/object/seed%2Flogo-star.svg',
+    ];
+    for (const p of seededPaths) {
+      expect(isAllowedProxyPath(p, 'GET')).toBe(true);
+      expect(isAllowedProxyPath(p, 'HEAD')).toBe(true);
+    }
+
+    // Mutating methods on media paths strictly rejected
+    expect(isAllowedProxyPath('/api/media/object/seed%2Fbanner-cart.svg', 'POST')).toBe(false);
+    expect(isAllowedProxyPath('/api/media/object/seed%2Fbanner-cart.svg', 'DELETE')).toBe(false);
+
+    // Private proofs/, traversal, backslashes, malformed encoding, and empty keys strictly rejected
+    const blockedMediaPaths = [
+      '/api/media/object/',
+      '/api/media/object/proofs/secret.png',
+      '/api/media/object/PROOFS/secret.png',
+      '/api/media/object/%70roofs/secret.png',
+      '/api/media/object/%2570roofs/secret.png',
+      '/api/media/object/seed%2F..%2Fproofs%2Fa.png',
+      '/api/media/object/..%2Fsecret',
+      '/api/media/object/seed\\secret.png',
+      '/api/media/object/%E0%A4%A',
+    ];
+    for (const p of blockedMediaPaths) {
+      expect(isAllowedProxyPath(p, 'GET')).toBe(false);
+    }
 
     const adminRes = await handleApiProxy({
       request: new Request('https://ethereal-storefront.pages.dev/api/admin/products'),
       env: { VITE_API_BASE_URL: 'https://ethereal-api.example.workers.dev/api' },
     });
     expect(adminRes.status).toBe(404);
+
+    const proofRes = await handleApiProxy({
+      request: new Request('https://ethereal-storefront.pages.dev/api/media/object/%2570roofs/secret.png'),
+      env: { VITE_API_BASE_URL: 'https://ethereal-api.example.workers.dev/api' },
+    });
+    expect(proofRes.status).toBe(404);
+
+    const postMediaRes = await handleApiProxy({
+      request: new Request('https://ethereal-storefront.pages.dev/api/media/object/seed%2Fbanner-cart.svg', {
+        method: 'POST',
+      }),
+      env: { VITE_API_BASE_URL: 'https://ethereal-api.example.workers.dev/api' },
+    });
+    expect(postMediaRes.status).toBe(404);
   });
 
   it('blocks self-origin proxy loops with HTTP 502', async () => {

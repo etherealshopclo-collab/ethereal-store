@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, CreditCard, Lock, Minus, Plus, Trash2, Truck } from 'lucide-react';
 import { DEFAULT_PAGES, formatPKR } from '@ethereal/shared';
 import { useStore } from '../context/StoreContext';
-import { MediaImage, optimizeCloudinaryDeliveryUrl } from '../components/MediaImage';
+import { MediaImage, SafeBannerImage, optimizeCloudinaryDeliveryUrl } from '../components/MediaImage';
 
 export function CartPage() {
   const {
@@ -47,7 +47,7 @@ export function CartPage() {
         {(bannerDesktop || bannerMobile) && (
           <div className="absolute inset-0 pointer-events-none select-none">
             {bannerDesktop && (
-              <img
+              <SafeBannerImage
                 src={optimizeCloudinaryDeliveryUrl(bannerDesktop, 1200)}
                 alt=""
                 aria-hidden="true"
@@ -57,7 +57,7 @@ export function CartPage() {
               />
             )}
             {(bannerMobile || bannerDesktop) && (
-              <img
+              <SafeBannerImage
                 src={optimizeCloudinaryDeliveryUrl(bannerMobile || bannerDesktop || '', 1200)}
                 alt=""
                 aria-hidden="true"

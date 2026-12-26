@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowRight, ChevronDown } from 'lucide-react';
 import type { PageSection } from '@ethereal/shared';
 import { API_BASE, resolveAssetUrl, useStore } from '../context/StoreContext';
-import { MediaImage, optimizeCloudinaryDeliveryUrl } from './MediaImage';
+import { MediaImage, SafeBannerImage, optimizeCloudinaryDeliveryUrl } from './MediaImage';
 import { ProductCard } from './ProductCard';
 import { HeroKatanaSplit } from './HeroKatanaSplit';
 
@@ -32,7 +32,7 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
     return (
       <div className="absolute inset-0 overflow-hidden pointer-events-none select-none">
         {bgDesktop && (
-          <img
+          <SafeBannerImage
             src={optimizeCloudinaryDeliveryUrl(bgDesktop, 1200)}
             alt=""
             aria-hidden="true"
@@ -43,7 +43,7 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
           />
         )}
         {(bgMobile || bgDesktop) && (
-          <img
+          <SafeBannerImage
             src={optimizeCloudinaryDeliveryUrl(bgMobile || bgDesktop || '', 1200)}
             alt=""
             aria-hidden="true"

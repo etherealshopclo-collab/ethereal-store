@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Gem, Layers, Minus, Plus, ShieldCheck, Shirt, ShoppingCart, Star, Zap } from 'lucide-react';
 import { DEFAULT_PAGES, effectiveUnitPricePaisa, formatPKR } from '@ethereal/shared';
 import { useStore } from '../context/StoreContext';
-import { MediaImage, optimizeCloudinaryDeliveryUrl } from '../components/MediaImage';
+import { MediaImage, SafeBannerImage, optimizeCloudinaryDeliveryUrl } from '../components/MediaImage';
 
 export function ProductDetailPage() {
   const { slug } = useParams<{ slug: string }>();
@@ -196,7 +196,7 @@ export function ProductDetailPage() {
       {(bgDesktop || bgMobile) && (
         <div className="absolute inset-0 pointer-events-none select-none">
           {bgDesktop && (
-            <img
+            <SafeBannerImage
               src={optimizeCloudinaryDeliveryUrl(bgDesktop, 1200)}
               alt=""
               aria-hidden="true"
@@ -206,7 +206,7 @@ export function ProductDetailPage() {
             />
           )}
           {(bgMobile || bgDesktop) && (
-            <img
+            <SafeBannerImage
               src={optimizeCloudinaryDeliveryUrl(bgMobile || bgDesktop || '', 1200)}
               alt=""
               aria-hidden="true"
