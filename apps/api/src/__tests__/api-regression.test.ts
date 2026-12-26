@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createApiApp } from '../worker.js';
+import { createApiApp, resolveAllowedOrigin } from '../worker.js';
 import { createLocalD1Database } from '../local-d1.js';
 import { ensureSeeded } from '../seed.js';
 import { runRetentionEngine } from '../services/retention.js';
@@ -1840,5 +1840,84 @@ describe('ETHEREAL Platform Regression Suite', () => {
     expect(afterOtherAgg?.gross_revenue_paisa ?? 0).toBe(beforeOtherAgg?.gross_revenue_paisa ?? 0);
     expect(afterMovements).toBe(beforeMovements);
     expect(afterBladeStock).toBe(beforeBladeStock);
+  });
+
+  it('serves weak ETag, Cache-Control, 304 Not Modified with CORS, and redacts internal fields publicly while Admin retains them', async () => {
+    const prodEnv: Env = {
+      ...env,
+      APP_ENV: 'production',
+      ALLOWED_ORIGINS: 'https://ethereal-storefront.pages.dev,https://ethereal-admin.pages.dev',
+    };
+
+    // Preview subdomain CORS allowed; arbitrary attacker origin rejected
+    expect(resolveAllowedOrigin(prodEnv, 'https://ethereal-storefront.pages.dev')).toBe(
+      'https://ethereal-storefront.pages.dev'
+    );
+    expect(resolveAllowedOrigin(prodEnv, 'https://a1b2c3.ethereal-storefront.pages.dev')).toBe(
+      'https://a1b2c3.ethereal-storefront.pages.dev'
+    );
+    expect(resolveAllowedOrigin(prodEnv, 'https://evil.example.com')).toBe('');
+    expect(resolveAllowedOrigin(prodEnv, 'https://ethereal-storefront.pages.dev.evil.com')).toBe('');
+
+    const previewOrigin = 'https://deadbeef.ethereal-storefront.pages.dev';
+    const bootRes = await req(
+      '/api/storefront/bootstrap',
+      { headers: { Origin: previewOrigin } },
+      prodEnv
+    );
+    expect(bootRes.status).toBe(200);
+    const etag = bootRes.headers.get('etag');
+    expect(etag).toMatch(/^W\/"[0-9a-f]+-[0-9a-f]+"$/);
+    expect(bootRes.headers.get('cache-control')).toContain('s-maxage=60');
+    expect(bootRes.headers.get('access-control-allow-origin')).toBe(previewOrigin);
+
+    const bootJson = (await bootRes.json()) as {
+      bundle: { mediaMap: Record<string, Record<string, unknown>> };
+      products: Array<Record<string, unknown> & { variants: Array<Record<string, unknown>> }>;
+    };
+    expect(bootJson.products.length).toBeGreaterThan(0);
+    const pubProduct = bootJson.products[0];
+    expect(pubProduct).not.toHaveProperty('costPaisa');
+    expect(pubProduct.variants.length).toBeGreaterThan(0);
+    expect(pubProduct.variants[0]).not.toHaveProperty('reservedStock');
+    expect(pubProduct.variants[0]).not.toHaveProperty('soldCount');
+    expect(pubProduct.variants[0]).not.toHaveProperty('lowStockThreshold');
+
+    const firstMedia = Object.values(bootJson.bundle.mediaMap)[0];
+    expect(firstMedia).not.toHaveProperty('sha256');
+    expect(firstMedia).not.toHaveProperty('cloudinaryPublicId');
+
+    // Conditional request with matching ETag returns 304 with per-request CORS headers
+    const otherOrigin = 'https://ethereal-storefront.pages.dev';
+    const notModRes = await req(
+      '/api/storefront/bootstrap',
+      { headers: { Origin: otherOrigin, 'If-None-Match': etag! } },
+      prodEnv
+    );
+    expect(notModRes.status).toBe(304);
+    expect(notModRes.headers.get('etag')).toBe(etag);
+    expect(notModRes.headers.get('access-control-allow-origin')).toBe(otherOrigin);
+
+    // Public products endpoint also redacts internal fields
+    const pubListRes = await req('/api/storefront/products');
+    expect(pubListRes.status).toBe(200);
+    const pubListJson = (await pubListRes.json()) as {
+      products: Array<Record<string, unknown> & { variants: Array<Record<string, unknown>> }>;
+    };
+    expect(pubListJson.products[0]).not.toHaveProperty('costPaisa');
+    expect(pubListJson.products[0].variants[0]).not.toHaveProperty('reservedStock');
+
+    // Admin endpoint retains all internal fields
+    const adminListRes = await req('/api/admin/products', {
+      token: ownerToken,
+    });
+    expect(adminListRes.status).toBe(200);
+    const adminListJson = (await adminListRes.json()) as {
+      products: Array<Record<string, unknown> & { variants: Array<Record<string, unknown>> }>;
+    };
+    expect(adminListJson.products[0]).toHaveProperty('costPaisa');
+    expect(adminListJson.products[0].variants[0]).toHaveProperty('reservedStock');
+    expect(adminListJson.products[0].variants[0]).toHaveProperty('soldCount');
+    expect(adminListJson.products[0].variants[0]).toHaveProperty('lowStockThreshold');
   });
 });

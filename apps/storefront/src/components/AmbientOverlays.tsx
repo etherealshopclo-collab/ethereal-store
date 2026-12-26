@@ -114,7 +114,16 @@ export function AmbientOverlays() {
       wobble: Math.random() * Math.PI * 2,
     }));
 
+    let disposed = false;
+    let paused = document.hidden;
+    let idleHandle: number | null = null;
+    let timeoutHandle: number | null = null;
+
     const render = () => {
+      if (disposed || paused) {
+        rafId = 0;
+        return;
+      }
       ctx.clearRect(0, 0, width, height);
       ctx.fillStyle = '#e5e5e5';
 
@@ -143,12 +152,48 @@ export function AmbientOverlays() {
       rafId = window.requestAnimationFrame(render);
     };
 
+    const startLoop = () => {
+      if (disposed || paused || rafId) return;
+      rafId = window.requestAnimationFrame(render);
+    };
+
+    const onVisibilityChange = () => {
+      paused = document.hidden;
+      if (paused) {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        startLoop();
+      }
+    };
+
+    const winWithIdle = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
     window.addEventListener('resize', resize);
-    rafId = window.requestAnimationFrame(render);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    if (typeof winWithIdle.requestIdleCallback === 'function') {
+      idleHandle = winWithIdle.requestIdleCallback(startLoop, { timeout: 150 });
+    } else {
+      timeoutHandle = window.setTimeout(startLoop, 150);
+    }
 
     return () => {
+      disposed = true;
+      if (idleHandle !== null && typeof winWithIdle.cancelIdleCallback === 'function') {
+        winWithIdle.cancelIdleCallback(idleHandle);
+      }
+      if (timeoutHandle !== null) {
+        window.clearTimeout(timeoutHandle);
+      }
       if (rafId) window.cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resize);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [ashEnabled, ashCountDesktop, ashSpeed, ashWind, ashOpacity, reducedMotion]);
 

@@ -1,6 +1,9 @@
 import { useState } from 'react';
 import { ImageOff } from 'lucide-react';
 import { resolveAssetUrl } from '../context/StoreContext';
+import { optimizeCloudinaryDeliveryUrl } from '../utils/media';
+
+export { optimizeCloudinaryDeliveryUrl };
 
 interface MediaImageProps {
   src: string | null | undefined;
@@ -10,26 +13,9 @@ interface MediaImageProps {
   className?: string;
   fallbackLabel?: string;
   loading?: 'eager' | 'lazy';
+  decoding?: 'async' | 'sync' | 'auto';
+  fetchPriority?: 'high' | 'low' | 'auto';
   optimizeWidth?: number;
-}
-
-export function optimizeCloudinaryDeliveryUrl(url: string, width?: number): string {
-  if (!url || !url.includes('res.cloudinary.com/') || !url.includes('/image/upload/')) {
-    return url;
-  }
-  const marker = '/image/upload/';
-  const idx = url.indexOf(marker);
-  if (idx === -1) return url;
-  const prefix = url.slice(0, idx + marker.length);
-  const rest = url.slice(idx + marker.length);
-  if (/^(f_auto|q_auto|c_|w_)/.test(rest)) {
-    return url;
-  }
-  const transforms = ['f_auto', 'q_auto'];
-  if (width && Number.isFinite(width) && width > 0) {
-    transforms.push(`w_${Math.round(width)}`, 'c_limit');
-  }
-  return `${prefix}${transforms.join(',')}/${rest}`;
 }
 
 export function MediaImage({
@@ -40,6 +26,8 @@ export function MediaImage({
   className = '',
   fallbackLabel,
   loading = 'lazy',
+  decoding = 'async',
+  fetchPriority,
   optimizeWidth,
 }: MediaImageProps) {
   const [failed, setFailed] = useState(false);
@@ -64,7 +52,8 @@ export function MediaImage({
       src={resolvedSrc}
       alt={alt}
       loading={loading}
-      decoding="async"
+      decoding={decoding}
+      fetchPriority={fetchPriority}
       onError={() => setFailed(true)}
       style={{
         objectPosition: focalPoint,

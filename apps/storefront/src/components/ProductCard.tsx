@@ -56,6 +56,9 @@ export function ProductCard({ product }: ProductCardProps) {
             alt={primaryImage?.altText || product.name}
             focalPoint={primaryImage?.focalPoint}
             fallbackLabel={product.name}
+            loading="lazy"
+            decoding="async"
+            optimizeWidth={640}
             className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
           />
           {isSoldOut && (

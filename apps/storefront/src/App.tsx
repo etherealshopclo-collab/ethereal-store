@@ -1,22 +1,72 @@
-import { Component, useCallback, useEffect, useRef, useState, type ErrorInfo, type ReactNode, type TransitionEvent } from 'react';
+import {
+  Component,
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ErrorInfo,
+  type ReactNode,
+  type TransitionEvent,
+} from 'react';
 import { Route, Routes, useLocation, type Location } from 'react-router-dom';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { StorefrontLayout } from './components/StorefrontLayout';
 import { HomePage } from './pages/HomePage';
-import { ShopPage } from './pages/ShopPage';
-import { ProductDetailPage } from './pages/ProductDetailPage';
-import { CartPage } from './pages/CartPage';
-import { CheckoutPage } from './pages/CheckoutPage';
-import { OrderConfirmationPage } from './pages/OrderConfirmationPage';
-import { OrderTrackingPage } from './pages/OrderTrackingPage';
-import {
-  AboutPage,
-  ContactPage,
-  CustomOrNotFoundPage,
-  FaqPage,
-  MaintenancePage,
-  PolicyPage,
-} from './pages/ContentPages';
+
+const loadShopPage = () => import('./pages/ShopPage');
+const loadProductDetailPage = () => import('./pages/ProductDetailPage');
+const loadCartPage = () => import('./pages/CartPage');
+const loadCheckoutPage = () => import('./pages/CheckoutPage');
+const loadOrderConfirmationPage = () => import('./pages/OrderConfirmationPage');
+const loadOrderTrackingPage = () => import('./pages/OrderTrackingPage');
+const loadContentPages = () => import('./pages/ContentPages');
+
+const ShopPage = lazy(() => loadShopPage().then((m) => ({ default: m.ShopPage })));
+const ProductDetailPage = lazy(() =>
+  loadProductDetailPage().then((m) => ({ default: m.ProductDetailPage }))
+);
+const CartPage = lazy(() => loadCartPage().then((m) => ({ default: m.CartPage })));
+const CheckoutPage = lazy(() => loadCheckoutPage().then((m) => ({ default: m.CheckoutPage })));
+const OrderConfirmationPage = lazy(() =>
+  loadOrderConfirmationPage().then((m) => ({ default: m.OrderConfirmationPage }))
+);
+const OrderTrackingPage = lazy(() =>
+  loadOrderTrackingPage().then((m) => ({ default: m.OrderTrackingPage }))
+);
+const AboutPage = lazy(() => loadContentPages().then((m) => ({ default: m.AboutPage })));
+const ContactPage = lazy(() => loadContentPages().then((m) => ({ default: m.ContactPage })));
+const FaqPage = lazy(() => loadContentPages().then((m) => ({ default: m.FaqPage })));
+const PolicyPage = lazy(() => loadContentPages().then((m) => ({ default: m.PolicyPage })));
+const MaintenancePage = lazy(() =>
+  loadContentPages().then((m) => ({ default: m.MaintenancePage }))
+);
+const CustomOrNotFoundPage = lazy(() =>
+  loadContentPages().then((m) => ({ default: m.CustomOrNotFoundPage }))
+);
+
+export function prefetchRouteForHref(href: string | null | undefined): void {
+  if (!href) return;
+  const clean = href.split(/[?#]/, 1)[0] || '';
+  if (clean === '/shop' || clean.startsWith('/shop/')) {
+    void loadShopPage();
+  } else if (clean === '/cart') {
+    void loadCartPage();
+  } else if (clean === '/track-order') {
+    void loadOrderTrackingPage();
+  } else if (clean === '/checkout') {
+    void loadCheckoutPage();
+  } else if (clean.startsWith('/product/')) {
+    void loadProductDetailPage();
+  } else if (clean === '/about' || clean === '/contact' || clean === '/faq' || clean.includes('policy') || clean === '/terms') {
+    void loadContentPages();
+  }
+}
+
+function RouteSuspenseFallback() {
+  return <div className="min-h-[60vh] bg-[#050505]" aria-busy="true" aria-label="Loading view" />;
+}
 
 type TransitionStage = 'idle' | 'fading-out' | 'fading-in';
 
@@ -162,16 +212,21 @@ function StorefrontRoutes() {
   };
 
   if (bundle.featureFlags.maintenanceMode && !isPreviewMode) {
-    return <MaintenancePage />;
+    return (
+      <Suspense fallback={<RouteSuspenseFallback />}>
+        <MaintenancePage />
+      </Suspense>
+    );
   }
 
   return (
-    <StorefrontLayout>
+    <StorefrontLayout prefetchRoute={prefetchRouteForHref}>
       <div
         className={`eth-route-stage${transitionStage === 'fading-out' ? ' is-fading-out' : ''}`}
         data-route-stage={transitionStage}
         onTransitionEnd={handleStageTransitionEnd}
       >
+        <Suspense fallback={<RouteSuspenseFallback />}>
         <Routes location={displayLocation}>
           <Route path="/" element={<HomePage />} />
           <Route path="/shop" element={<ShopPage />} />
@@ -226,6 +281,7 @@ function StorefrontRoutes() {
           <Route path="/:slug" element={<CustomOrNotFoundPage />} />
           <Route path="*" element={<CustomOrNotFoundPage />} />
         </Routes>
+        </Suspense>
       </div>
     </StorefrontLayout>
   );
@@ -261,7 +317,7 @@ class StorefrontErrorBoundary extends Component<
               onClick={() => window.location.reload()}
               className="px-5 py-2 border border-[#71717A] text-xs uppercase tracking-[0.14em] text-white hover:bg-white hover:text-black transition-colors cursor-pointer"
             >
-              Reload Storefront
+              Reload Store
             </button>
           </div>
         </div>

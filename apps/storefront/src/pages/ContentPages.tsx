@@ -3,6 +3,7 @@ import { DEFAULT_PAGES, sanitizeSafeHref } from '@ethereal/shared';
 import { useStore } from '../context/StoreContext';
 import { PageSectionRenderer } from '../components/PageSectionRenderer';
 import { usePageSeo } from '../components/usePageSeo';
+import { optimizeCloudinaryDeliveryUrl } from '../utils/media';
 
 function PageBanner({
   title,
@@ -24,17 +25,21 @@ function PageBanner({
         <div className="absolute inset-0 pointer-events-none select-none">
           {desktopBanner && (
             <img
-              src={desktopBanner}
+              src={optimizeCloudinaryDeliveryUrl(desktopBanner, 1200)}
               alt=""
               aria-hidden="true"
+              loading="lazy"
+              decoding="async"
               className="hidden md:block w-full h-full object-cover"
             />
           )}
           {(mobileBanner || desktopBanner) && (
             <img
-              src={mobileBanner || desktopBanner || ''}
+              src={optimizeCloudinaryDeliveryUrl(mobileBanner || desktopBanner || '', 1200)}
               alt=""
               aria-hidden="true"
+              loading="lazy"
+              decoding="async"
               className="block md:hidden w-full h-full object-cover"
             />
           )}

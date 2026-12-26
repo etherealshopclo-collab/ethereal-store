@@ -951,7 +951,14 @@ export function CheckoutPage() {
             {cart.map((item) => (
               <li key={item.variantId} className="py-3 flex items-center gap-3">
                 <div className="w-14 h-14 bg-[#18181C] border border-[#27272A] shrink-0 overflow-hidden">
-                  <MediaImage src={item.imageUrl} alt={item.name} className="w-full h-full object-cover" />
+                  <MediaImage
+                    src={item.imageUrl}
+                    alt={item.name}
+                    loading="lazy"
+                    decoding="async"
+                    optimizeWidth={200}
+                    className="w-full h-full object-cover"
+                  />
                 </div>
                 <div className="flex-1 min-w-0">
                   <p className="text-sm text-white truncate">{item.name}</p>

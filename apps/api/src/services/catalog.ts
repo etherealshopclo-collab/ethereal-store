@@ -11,7 +11,45 @@ import {
 } from '@ethereal/shared';
 import type { Env } from '../types.js';
 
-export async function getMediaMap(env: Env): Promise<Record<string, MediaAsset>> {
+function mapMediaRows(results: Array<Record<string, unknown>>, redactInternal: boolean): Record<string, MediaAsset> {
+  const map: Record<string, MediaAsset> = {};
+  for (const row of results) {
+    const providerRaw = row.storage_provider ? String(row.storage_provider) : 'local';
+    const storageProvider: MediaAsset['storageProvider'] =
+      providerRaw === 'cloudinary' || providerRaw === 'b2_private' ? providerRaw : 'local';
+    const asset: MediaAsset = {
+      id: String(row.id),
+      key: String(row.resolved_key),
+      url: String(row.url),
+      mimeType: String(row.mime_type),
+      sizeBytes: redactInternal ? 0 : Number(row.size_bytes),
+      width: Number(row.width),
+      height: Number(row.height),
+      sha256: redactInternal ? '' : String(row.sha256),
+      altText: String(row.alt_text ?? ''),
+      focalPoint: String(row.focal_point ?? 'center center'),
+      objectFit: row.object_fit === 'contain' ? 'contain' : 'cover',
+      mobileKey: row.mobile_r2_key ? String(row.mobile_r2_key) : null,
+      mobileUrl: row.mobile_url ? String(row.mobile_url) : null,
+      storageProvider,
+      cloudinaryPublicId: redactInternal ? null : (row.cloudinary_public_id ? String(row.cloudinary_public_id) : null),
+      createdAt: String(row.created_at),
+      archivedAt: row.archived_at ? String(row.archived_at) : null,
+    };
+    if (redactInternal) {
+      const publicCopy = { ...asset } as Record<string, unknown>;
+      delete publicCopy.sha256;
+      delete publicCopy.sizeBytes;
+      delete publicCopy.cloudinaryPublicId;
+      map[asset.id] = publicCopy as unknown as MediaAsset;
+    } else {
+      map[asset.id] = asset;
+    }
+  }
+  return map;
+}
+
+export async function getMediaMap(env: Env, options: { redactInternal?: boolean } = {}): Promise<Record<string, MediaAsset>> {
   const { results } = await env.DB.prepare(
     `SELECT id, COALESCE(storage_key, r2_key) AS resolved_key, url, mime_type, size_bytes, width, height, sha256,
             alt_text, focal_point, object_fit, mobile_r2_key, mobile_url, storage_provider, cloudinary_public_id,
@@ -19,76 +57,34 @@ export async function getMediaMap(env: Env): Promise<Record<string, MediaAsset>>
      FROM media_assets WHERE archived_at IS NULL`
   ).all<Record<string, unknown>>();
 
-  const map: Record<string, MediaAsset> = {};
-  for (const row of results) {
-    const providerRaw = row.storage_provider ? String(row.storage_provider) : 'local';
-    const storageProvider: MediaAsset['storageProvider'] =
-      providerRaw === 'cloudinary' || providerRaw === 'b2_private' ? providerRaw : 'local';
-    map[String(row.id)] = {
-      id: String(row.id),
-      key: String(row.resolved_key),
-      url: String(row.url),
-      mimeType: String(row.mime_type),
-      sizeBytes: Number(row.size_bytes),
-      width: Number(row.width),
-      height: Number(row.height),
-      sha256: String(row.sha256),
-      altText: String(row.alt_text ?? ''),
-      focalPoint: String(row.focal_point ?? 'center center'),
-      objectFit: row.object_fit === 'contain' ? 'contain' : 'cover',
-      mobileKey: row.mobile_r2_key ? String(row.mobile_r2_key) : null,
-      mobileUrl: row.mobile_url ? String(row.mobile_url) : null,
-      storageProvider,
-      cloudinaryPublicId: row.cloudinary_public_id ? String(row.cloudinary_public_id) : null,
-      createdAt: String(row.created_at),
-      archivedAt: row.archived_at ? String(row.archived_at) : null,
-    };
-  }
-  return map;
+  return mapMediaRows(results, Boolean(options.redactInternal));
 }
 
-export async function listProducts(
-  env: Env,
-  options: { includeNonPublished?: boolean } = {}
-): Promise<Product[]> {
-  const statusFilter = options.includeNonPublished ? '' : `WHERE status = 'published'`;
-  const { results: prodRows } = await env.DB.prepare(
-    `SELECT * FROM products ${statusFilter} ORDER BY is_featured DESC, created_at ASC`
-  ).all<Record<string, unknown>>();
+const SIZE_RANK: Record<string, number> = {
+  XS: 1,
+  S: 2,
+  M: 3,
+  L: 4,
+  XL: 5,
+  XXL: 6,
+  '2XL': 6,
+  XXXL: 7,
+  '3XL': 7,
+};
 
-  const { results: variantRows } = await env.DB.prepare(
-    `SELECT * FROM product_variants ORDER BY id ASC`
-  ).all<Record<string, unknown>>();
-
-  const { results: imageRows } = await env.DB.prepare(
-    `SELECT pi.*, ma.url AS media_url
-     FROM product_images pi
-     JOIN media_assets ma ON ma.id = pi.media_asset_id
-     ORDER BY pi.sort_order ASC`
-  ).all<Record<string, unknown>>();
-
-  let includeReviews = Boolean(options.includeNonPublished);
-  if (!includeReviews) {
-    const revFlag = await env.DB.prepare(
-      `SELECT enabled FROM feature_flags WHERE key = 'customerReviewsEnabled'`
-    ).first<{ enabled: number }>();
-    includeReviews = Number(revFlag?.enabled ?? 0) === 1;
-  }
-
-  let reviewRows: Array<Record<string, unknown>> = [];
-  if (includeReviews) {
-    const reviewFilter = options.includeNonPublished ? '' : 'WHERE is_approved = 1';
-    const { results } = await env.DB.prepare(
-      `SELECT * FROM product_reviews ${reviewFilter} ORDER BY created_at DESC`
-    ).all<Record<string, unknown>>();
-    reviewRows = results;
-  }
-
+function assembleProducts(
+  prodRows: Array<Record<string, unknown>>,
+  variantRows: Array<Record<string, unknown>>,
+  imageRows: Array<Record<string, unknown>>,
+  reviewRows: Array<Record<string, unknown>>,
+  redactPublic: boolean
+): Product[] {
   const variantsByProduct = new Map<string, ProductVariant[]>();
   for (const v of variantRows) {
+    if (redactPublic && Number(v.is_active) !== 1) continue;
     const pid = String(v.product_id);
     const list = variantsByProduct.get(pid) ?? [];
-    list.push({
+    const variant: ProductVariant = {
       id: String(v.id),
       productId: pid,
       size: String(v.size),
@@ -99,25 +95,23 @@ export async function listProducts(
       soldCount: Number(v.sold_count),
       lowStockThreshold: Number(v.low_stock_threshold),
       isActive: Number(v.is_active) === 1,
-    });
+    };
+    if (redactPublic) {
+      const publicVariant = { ...variant } as Record<string, unknown>;
+      delete publicVariant.reservedStock;
+      delete publicVariant.soldCount;
+      delete publicVariant.lowStockThreshold;
+      list.push(publicVariant as unknown as ProductVariant);
+    } else {
+      list.push(variant);
+    }
     variantsByProduct.set(pid, list);
   }
 
-  const sizeRank: Record<string, number> = {
-    XS: 1,
-    S: 2,
-    M: 3,
-    L: 4,
-    XL: 5,
-    XXL: 6,
-    '2XL': 6,
-    XXXL: 7,
-    '3XL': 7,
-  };
   for (const list of variantsByProduct.values()) {
     list.sort((a, b) => {
-      const ra = sizeRank[a.size.toUpperCase()] ?? 99;
-      const rb = sizeRank[b.size.toUpperCase()] ?? 99;
+      const ra = SIZE_RANK[a.size.toUpperCase()] ?? 99;
+      const rb = SIZE_RANK[b.size.toUpperCase()] ?? 99;
       if (ra !== rb) return ra - rb;
       return a.size.localeCompare(b.size);
     });
@@ -172,7 +166,7 @@ export async function listProducts(
       specs = [];
     }
 
-    return {
+    const product: Product = {
       id,
       name: String(p.name),
       slug: String(p.slug),
@@ -194,31 +188,32 @@ export async function listProducts(
       createdAt: String(p.created_at),
       updatedAt: String(p.updated_at),
     };
+    if (redactPublic) {
+      const publicProduct = { ...product } as Record<string, unknown>;
+      delete publicProduct.costPaisa;
+      return publicProduct as unknown as Product;
+    }
+    return product;
   });
 }
 
-export async function getSiteBundle(
-  env: Env,
-  mode: 'published' | 'draft'
-): Promise<SiteBundle | null> {
-  const row = await env.DB.prepare(
-    `SELECT * FROM site_versions WHERE status = ? ORDER BY version_number DESC LIMIT 1`
-  )
-    .bind(mode)
-    .first<Record<string, unknown>>();
-
-  if (!row) return null;
+function hydrateSiteBundle(
+  row: Record<string, unknown>,
+  mode: 'published' | 'draft',
+  mediaMap: Record<string, MediaAsset>,
+  flagRows: Array<Record<string, unknown>>,
+  zoneRows: Array<Record<string, unknown>>,
+  pmRows: Array<Record<string, unknown>>
+): { bundle: SiteBundle; orderLimits: OrderLimitsSettings } {
   const bundle = JSON.parse(String(row.bundle_json)) as SiteBundle;
+  const orderLimits = normalizeOrderLimits(bundle.orderLimits);
   delete bundle.ntfy;
   if (mode === 'published') {
     delete bundle.orderLimits;
   }
-  bundle.mediaMap = await getMediaMap(env);
+  bundle.mediaMap = mediaMap;
 
   // Sync live feature flags, shipping zones, and payment methods from authoritative D1 tables
-  const { results: flagRows } = await env.DB.prepare('SELECT key, enabled FROM feature_flags').all<
-    Record<string, unknown>
-  >();
   for (const f of flagRows) {
     const k = String(f.key) as keyof SiteBundle['featureFlags'];
     if (k in bundle.featureFlags) {
@@ -226,9 +221,6 @@ export async function getSiteBundle(
     }
   }
 
-  const { results: zoneRows } = await env.DB.prepare(
-    'SELECT * FROM shipping_zones WHERE is_active = 1 ORDER BY is_default ASC, name ASC'
-  ).all<Record<string, unknown>>();
   if (zoneRows.length > 0) {
     bundle.shippingZones = zoneRows.map((z) => ({
       id: String(z.id),
@@ -243,9 +235,6 @@ export async function getSiteBundle(
     }));
   }
 
-  const { results: pmRows } = await env.DB.prepare('SELECT * FROM payment_methods').all<
-    Record<string, unknown>
-  >();
   if (pmRows.length > 0) {
     bundle.paymentMethods = pmRows.map((pm) => ({
       method: pm.method as SiteBundle['paymentMethods'][number]['method'],
@@ -258,7 +247,175 @@ export async function getSiteBundle(
     }));
   }
 
-  return bundle;
+  return { bundle, orderLimits };
+}
+
+export async function listProducts(
+  env: Env,
+  options: { includeNonPublished?: boolean } = {}
+): Promise<Product[]> {
+  const includeNonPublished = Boolean(options.includeNonPublished);
+  const statusFilter = includeNonPublished ? '' : `WHERE status = 'published'`;
+  const variantSql = includeNonPublished
+    ? `SELECT * FROM product_variants ORDER BY id ASC`
+    : `SELECT pv.* FROM product_variants pv
+       JOIN products p ON p.id = pv.product_id
+       WHERE p.status = 'published' AND pv.is_active = 1
+       ORDER BY pv.id ASC`;
+  const imageSql = includeNonPublished
+    ? `SELECT pi.*, ma.url AS media_url
+       FROM product_images pi
+       JOIN media_assets ma ON ma.id = pi.media_asset_id
+       ORDER BY pi.sort_order ASC`
+    : `SELECT pi.*, ma.url AS media_url
+       FROM product_images pi
+       JOIN media_assets ma ON ma.id = pi.media_asset_id
+       JOIN products p ON p.id = pi.product_id
+       WHERE p.status = 'published'
+       ORDER BY pi.sort_order ASC`;
+  const reviewSql = includeNonPublished
+    ? `SELECT * FROM product_reviews ORDER BY created_at DESC`
+    : `SELECT * FROM product_reviews WHERE is_approved = 1 ORDER BY created_at DESC`;
+
+  const [prodRes, variantRes, imageRes, revFlagRes, reviewRes] = await Promise.all([
+    env.DB.prepare(`SELECT * FROM products ${statusFilter} ORDER BY is_featured DESC, created_at ASC`).all<Record<string, unknown>>(),
+    env.DB.prepare(variantSql).all<Record<string, unknown>>(),
+    env.DB.prepare(imageSql).all<Record<string, unknown>>(),
+    includeNonPublished
+      ? Promise.resolve(null)
+      : env.DB.prepare(`SELECT enabled FROM feature_flags WHERE key = 'customerReviewsEnabled'`).first<{ enabled: number }>(),
+    env.DB.prepare(reviewSql).all<Record<string, unknown>>(),
+  ]);
+
+  const includeReviews = includeNonPublished || Number(revFlagRes?.enabled ?? 0) === 1;
+  return assembleProducts(
+    prodRes.results,
+    variantRes.results,
+    imageRes.results,
+    includeReviews ? reviewRes.results : [],
+    !includeNonPublished
+  );
+}
+
+export async function getSiteBundle(
+  env: Env,
+  mode: 'published' | 'draft'
+): Promise<SiteBundle | null> {
+  const [row, mediaMap, flagRes, zoneRes, pmRes] = await Promise.all([
+    env.DB.prepare(
+      `SELECT * FROM site_versions WHERE status = ? ORDER BY version_number DESC LIMIT 1`
+    )
+      .bind(mode)
+      .first<Record<string, unknown>>(),
+    getMediaMap(env, { redactInternal: mode === 'published' }),
+    env.DB.prepare('SELECT key, enabled FROM feature_flags').all<Record<string, unknown>>(),
+    env.DB.prepare(
+      'SELECT * FROM shipping_zones WHERE is_active = 1 ORDER BY is_default ASC, name ASC'
+    ).all<Record<string, unknown>>(),
+    env.DB.prepare('SELECT * FROM payment_methods').all<Record<string, unknown>>(),
+  ]);
+
+  if (!row) return null;
+  return hydrateSiteBundle(row, mode, mediaMap, flagRes.results, zoneRes.results, pmRes.results).bundle;
+}
+
+export async function getStorefrontBootstrapData(
+  env: Env,
+  mode: 'published' | 'draft'
+): Promise<{
+  bundle: SiteBundle;
+  products: Product[];
+  categories: Array<Record<string, unknown>>;
+  orderLimits: OrderLimitsSettings;
+} | null> {
+  const [
+    siteRow,
+    mediaRes,
+    flagRes,
+    zoneRes,
+    pmRes,
+    prodRes,
+    variantRes,
+    imageRes,
+    reviewRes,
+    catRes,
+  ] = await Promise.all([
+    env.DB.prepare(
+      `SELECT * FROM site_versions WHERE status = ? ORDER BY version_number DESC LIMIT 1`
+    )
+      .bind(mode)
+      .first<Record<string, unknown>>(),
+    env.DB.prepare(
+      `SELECT id, COALESCE(storage_key, r2_key) AS resolved_key, url, mime_type, size_bytes, width, height, sha256,
+              alt_text, focal_point, object_fit, mobile_r2_key, mobile_url, storage_provider, cloudinary_public_id,
+              created_at, archived_at
+       FROM media_assets WHERE archived_at IS NULL`
+    ).all<Record<string, unknown>>(),
+    env.DB.prepare('SELECT key, enabled FROM feature_flags').all<Record<string, unknown>>(),
+    env.DB.prepare(
+      'SELECT * FROM shipping_zones WHERE is_active = 1 ORDER BY is_default ASC, name ASC'
+    ).all<Record<string, unknown>>(),
+    env.DB.prepare('SELECT * FROM payment_methods').all<Record<string, unknown>>(),
+    env.DB.prepare(
+      `SELECT * FROM products WHERE status = 'published' ORDER BY is_featured DESC, created_at ASC`
+    ).all<Record<string, unknown>>(),
+    env.DB.prepare(
+      `SELECT pv.* FROM product_variants pv
+       JOIN products p ON p.id = pv.product_id
+       WHERE p.status = 'published' AND pv.is_active = 1
+       ORDER BY pv.id ASC`
+    ).all<Record<string, unknown>>(),
+    env.DB.prepare(
+      `SELECT pi.*, ma.url AS media_url
+       FROM product_images pi
+       JOIN media_assets ma ON ma.id = pi.media_asset_id
+       JOIN products p ON p.id = pi.product_id
+       WHERE p.status = 'published'
+       ORDER BY pi.sort_order ASC`
+    ).all<Record<string, unknown>>(),
+    env.DB.prepare(
+      `SELECT * FROM product_reviews WHERE is_approved = 1 ORDER BY created_at DESC`
+    ).all<Record<string, unknown>>(),
+    env.DB.prepare(
+      `SELECT id, name, slug, description, sort_order FROM categories WHERE is_active = 1 ORDER BY sort_order ASC, name ASC`
+    ).all<Record<string, unknown>>(),
+  ]);
+
+  if (!siteRow) return null;
+
+  const mediaMap = mapMediaRows(mediaRes.results, true);
+  const { bundle, orderLimits: bundleOrderLimits } = hydrateSiteBundle(
+    siteRow,
+    mode,
+    mediaMap,
+    flagRes.results,
+    zoneRes.results,
+    pmRes.results
+  );
+
+  const rawParsedBundle = mode === 'draft'
+    ? (JSON.parse(String(siteRow.bundle_json)) as Partial<SiteBundle>)
+    : null;
+  const orderLimits =
+    mode === 'draft' && !rawParsedBundle?.orderLimits
+      ? await readStoredOrderLimits(env)
+      : bundleOrderLimits;
+
+  const reviewsEnabled = Boolean(bundle.featureFlags.customerReviewsEnabled);
+  const products = assembleProducts(
+    prodRes.results,
+    variantRes.results,
+    imageRes.results,
+    reviewsEnabled ? reviewRes.results : [],
+    true
+  );
+
+  return {
+    bundle,
+    products,
+    categories: catRes.results,
+    orderLimits,
+  };
 }
 
 export async function readStoredOrderLimits(env: Env): Promise<OrderLimitsSettings> {

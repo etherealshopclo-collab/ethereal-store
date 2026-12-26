@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, CreditCard, Lock, Minus, Plus, Trash2, Truck } from 'lucide-react';
 import { DEFAULT_PAGES, formatPKR } from '@ethereal/shared';
 import { useStore } from '../context/StoreContext';
-import { MediaImage } from '../components/MediaImage';
+import { MediaImage, optimizeCloudinaryDeliveryUrl } from '../components/MediaImage';
 
 export function CartPage() {
   const {
@@ -47,13 +47,22 @@ export function CartPage() {
         {(bannerDesktop || bannerMobile) && (
           <div className="absolute inset-0 pointer-events-none select-none">
             {bannerDesktop && (
-              <img src={bannerDesktop} alt="" aria-hidden="true" className="hidden md:block w-full h-full object-cover" />
+              <img
+                src={optimizeCloudinaryDeliveryUrl(bannerDesktop, 1200)}
+                alt=""
+                aria-hidden="true"
+                loading="lazy"
+                decoding="async"
+                className="hidden md:block w-full h-full object-cover"
+              />
             )}
             {(bannerMobile || bannerDesktop) && (
               <img
-                src={bannerMobile || bannerDesktop || ''}
+                src={optimizeCloudinaryDeliveryUrl(bannerMobile || bannerDesktop || '', 1200)}
                 alt=""
                 aria-hidden="true"
+                loading="lazy"
+                decoding="async"
                 className="block md:hidden w-full h-full object-cover"
               />
             )}
@@ -135,6 +144,9 @@ export function CartPage() {
                           <MediaImage
                             src={item.imageUrl}
                             alt={item.name}
+                            loading="lazy"
+                            decoding="async"
+                            optimizeWidth={240}
                             className="w-full h-full object-cover"
                           />
                         </Link>

@@ -1,3 +1,5 @@
+import { optimizeCloudinaryDeliveryUrl } from '../utils/media';
+
 export type DustIntensity = 'low' | 'medium' | 'high';
 
 export const SEAM_LEFT_Y_PCT = 72;
@@ -288,22 +290,7 @@ export function getParticleBudget(
 }
 
 export function optimizeCloudinaryUrl(url: string | null | undefined, width?: number): string {
-  if (!url || !url.includes('res.cloudinary.com/') || !url.includes('/image/upload/')) {
-    return url || '';
-  }
-  const marker = '/image/upload/';
-  const idx = url.indexOf(marker);
-  if (idx === -1) return url;
-  const prefix = url.slice(0, idx + marker.length);
-  const rest = url.slice(idx + marker.length);
-  if (/^(f_auto|q_auto|c_|w_)/.test(rest)) {
-    return url;
-  }
-  const transforms = ['f_auto', 'q_auto'];
-  if (width && Number.isFinite(width) && width > 0) {
-    transforms.push(`w_${Math.round(width)}`, 'c_limit');
-  }
-  return `${prefix}${transforms.join(',')}/${rest}`;
+  return optimizeCloudinaryDeliveryUrl(url, width);
 }
 
 export const MONOCHROME_ASH_PALETTE = [

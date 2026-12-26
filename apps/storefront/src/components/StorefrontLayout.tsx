@@ -15,8 +15,15 @@ import {
 import { sanitizeSafeHref } from '@ethereal/shared';
 import { API_BASE, useStore } from '../context/StoreContext';
 import { AmbientOverlays } from './AmbientOverlays';
+import { optimizeCloudinaryDeliveryUrl } from '../utils/media';
 
-export function StorefrontLayout({ children }: { children: ReactNode }) {
+export function StorefrontLayout({
+  children,
+  prefetchRoute,
+}: {
+  children: ReactNode;
+  prefetchRoute?: (href: string) => void;
+}) {
   const { bundle, cartCount, isPreviewMode, resolveMediaUrl, t } = useStore();
   const navigate = useNavigate();
 
@@ -118,32 +125,38 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
       className="min-h-screen flex flex-col"
     >
       <AmbientOverlays />
-      {isPreviewMode && (
-        <div className="relative z-40 bg-[#EAB308] text-[#09090B] text-xs font-semibold text-center py-1.5 px-4">
-          DRAFT PREVIEW MODE — Showing unpublished Admin Visual Builder draft.
-        </div>
-      )}
-
-      {bundle.header.showAnnouncementBar && bundle.header.announcementText && (
-        <Link
-          to={sanitizeSafeHref(bundle.header.announcementHref) || '/shop'}
-          className="relative z-40 block bg-[#141417] border-b border-[#27272A] text-center text-xs tracking-wider py-2 px-4 text-[#E4E4E7] hover:text-white transition-colors"
-        >
-          {bundle.header.announcementText}
-        </Link>
-      )}
-
-      {/* Top Navigation Bar matching all 4 reference images */}
-      <header
-        data-storefront-header="true"
-        data-header-sticky={bundle.header.sticky ? 'true' : 'false'}
-        style={{
-          backgroundColor: bundle.theme.bgHeader,
-          borderColor: bundle.theme.borderSubtle,
-          minHeight: `${bundle.theme.headerHeightPx}px`,
-        }}
-        className={`${bundle.header.sticky ? 'sticky top-0 z-40' : 'relative z-40'} border-b`}
+      <div
+        data-storefront-chrome="true"
+        className={`${bundle.header.sticky ? 'sticky top-0 z-40' : 'relative z-40'} w-full`}
       >
+        {isPreviewMode && (
+          <div className="relative bg-[#EAB308] text-[#09090B] text-xs font-semibold text-center py-1.5 px-4">
+            DRAFT PREVIEW MODE — Showing unpublished Admin Visual Builder draft.
+          </div>
+        )}
+
+        {bundle.header.showAnnouncementBar && bundle.header.announcementText && (
+          <Link
+            to={sanitizeSafeHref(bundle.header.announcementHref) || '/shop'}
+            onMouseEnter={() => prefetchRoute?.(sanitizeSafeHref(bundle.header.announcementHref) || '/shop')}
+            onFocus={() => prefetchRoute?.(sanitizeSafeHref(bundle.header.announcementHref) || '/shop')}
+            className="relative block bg-[#141417] border-b border-[#27272A] text-center text-xs tracking-wider py-2 px-4 text-[#E4E4E7] hover:text-white transition-colors"
+          >
+            {bundle.header.announcementText}
+          </Link>
+        )}
+
+        {/* Top Navigation Bar matching all 4 reference images */}
+        <header
+          data-storefront-header="true"
+          data-header-sticky={bundle.header.sticky ? 'true' : 'false'}
+          style={{
+            backgroundColor: bundle.theme.bgHeader,
+            borderColor: bundle.theme.borderSubtle,
+            minHeight: `${bundle.theme.headerHeightPx}px`,
+          }}
+          className="relative border-b"
+        >
         <div
           style={{
             maxWidth: `${bundle.theme.contentMaxWidthPx}px`,
@@ -183,6 +196,8 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
                   <Link
                     key={link.id}
                     to={sanitizeSafeHref(link.href) || '/'}
+                    onMouseEnter={() => prefetchRoute?.(sanitizeSafeHref(link.href) || '/')}
+                    onFocus={() => prefetchRoute?.(sanitizeSafeHref(link.href) || '/')}
                     target={link.openInNewTab ? '_blank' : undefined}
                     rel={link.openInNewTab ? 'noreferrer' : undefined}
                     className="text-[#D4D4D8] hover:text-white transition-colors whitespace-nowrap"
@@ -215,16 +230,20 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
               <>
                 {customDesktopLogo && (
                   <img
-                    src={customDesktopLogo}
+                    src={optimizeCloudinaryDeliveryUrl(customDesktopLogo, 400)}
                     alt={t('brand.name', 'ETHEREAL')}
+                    loading="eager"
+                    decoding="sync"
                     style={{ height: `${bundle.theme.logoHeightPx}px` }}
                     className="hidden md:block w-auto object-contain"
                   />
                 )}
                 {(customMobileLogo || customDesktopLogo) && (
                   <img
-                    src={customMobileLogo || customDesktopLogo || ''}
+                    src={optimizeCloudinaryDeliveryUrl(customMobileLogo || customDesktopLogo || '', 400)}
                     alt={t('brand.name', 'ETHEREAL')}
+                    loading="eager"
+                    decoding="sync"
                     style={{ height: `${bundle.theme.logoHeightPx}px` }}
                     className="block md:hidden w-auto object-contain"
                   />
@@ -251,6 +270,8 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
             {bundle.header.showCartIcon && (
               <Link
                 to="/cart"
+                onMouseEnter={() => prefetchRoute?.('/cart')}
+                onFocus={() => prefetchRoute?.('/cart')}
                 aria-label={`Shopping cart with ${cartCount} items`}
                 className="inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] px-2 text-[#E4E4E7] hover:text-white transition-colors"
               >
@@ -309,6 +330,7 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
           </div>
         </div>
       </header>
+      </div>
 
       {/* Permanently Mounted Backdrop & Right-Edge Navigation Drawer */}
       <div
@@ -356,13 +378,13 @@ export function StorefrontLayout({ children }: { children: ReactNode }) {
                   {link.label}
                 </Link>
               ))}
-            <Link to="/track-order" onClick={() => setMenuOpen(false)} className="eth-drawer-item py-1.5 text-[#E4E4E7] hover:text-white">
+            <Link to="/track-order" onMouseEnter={() => prefetchRoute?.('/track-order')} onFocus={() => prefetchRoute?.('/track-order')} onClick={() => setMenuOpen(false)} className="eth-drawer-item py-1.5 text-[#E4E4E7] hover:text-white">
               {t('nav.trackOrder', 'Track Order')}
             </Link>
             <Link to="/faq" onClick={() => setMenuOpen(false)} className="eth-drawer-item py-1.5 text-[#E4E4E7] hover:text-white">
               {t('nav.faq', 'FAQ')}
             </Link>
-            <Link to="/cart" onClick={() => setMenuOpen(false)} className="eth-drawer-item py-1.5 text-[#E4E4E7] hover:text-white">
+            <Link to="/cart" onMouseEnter={() => prefetchRoute?.('/cart')} onFocus={() => prefetchRoute?.('/cart')} onClick={() => setMenuOpen(false)} className="eth-drawer-item py-1.5 text-[#E4E4E7] hover:text-white">
               Cart ({cartCount})
             </Link>
           </nav>

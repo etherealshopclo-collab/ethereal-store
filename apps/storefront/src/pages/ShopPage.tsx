@@ -5,6 +5,7 @@ import { useStore } from '../context/StoreContext';
 import { ProductCard } from '../components/ProductCard';
 import { PageSectionRenderer } from '../components/PageSectionRenderer';
 import { usePageSeo } from '../components/usePageSeo';
+import { optimizeCloudinaryDeliveryUrl } from '../utils/media';
 
 export function ShopPage() {
   const { bundle, products, categories, loading, resolveMediaUrl, t } = useStore();
@@ -75,13 +76,22 @@ export function ShopPage() {
         {(bannerDesktop || bannerMobile) && (
           <div className="absolute inset-0 pointer-events-none select-none">
             {bannerDesktop && (
-              <img src={bannerDesktop} alt="" aria-hidden="true" className="hidden md:block w-full h-full object-cover" />
+              <img
+                src={optimizeCloudinaryDeliveryUrl(bannerDesktop, 1200)}
+                alt=""
+                aria-hidden="true"
+                loading="lazy"
+                decoding="async"
+                className="hidden md:block w-full h-full object-cover"
+              />
             )}
             {(bannerMobile || bannerDesktop) && (
               <img
-                src={bannerMobile || bannerDesktop || ''}
+                src={optimizeCloudinaryDeliveryUrl(bannerMobile || bannerDesktop || '', 1200)}
                 alt=""
                 aria-hidden="true"
+                loading="lazy"
+                decoding="async"
                 className="block md:hidden w-full h-full object-cover"
               />
             )}

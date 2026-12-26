@@ -69,6 +69,7 @@ export interface HeroKatanaSplitProps {
   marqueeEnabled: boolean;
   marqueeSpeedSeconds: number;
   marqueeItems: string[];
+  isStoreLoading?: boolean;
 }
 
 const DEFAULT_MARQUEE_ITEMS = [
@@ -283,7 +284,29 @@ export const HeroKatanaSplit: React.FC<HeroKatanaSplitProps> = (props) => {
       ? props.revealBackgroundMobileImageUrl
       : props.revealBackgroundImageUrl;
 
-  const activeLogoUrl = props.heroLogoImageUrl || DEFAULT_ETHEREAL_WORDMARK_SVG;
+  const hasCustomLogo = Boolean(props.heroLogoImageUrl && props.heroLogoImageUrl.trim());
+  const [logoLoadFailed, setLogoLoadFailed] = useState(false);
+  const [logoLoaded, setLogoLoaded] = useState(false);
+  const primaryLogoImgRef = useRef<HTMLImageElement | null>(null);
+
+  useEffect(() => {
+    setLogoLoadFailed(false);
+    if (!hasCustomLogo) {
+      setLogoLoaded(true);
+      return;
+    }
+    const img = primaryLogoImgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      setLogoLoaded(true);
+    } else {
+      setLogoLoaded(false);
+    }
+  }, [props.heroLogoImageUrl, hasCustomLogo]);
+
+  const activeLogoUrl =
+    hasCustomLogo && !logoLoadFailed
+      ? props.heroLogoImageUrl
+      : DEFAULT_ETHEREAL_WORDMARK_SVG;
 
   const marqueeList = useMemo(() => {
     const clean = (props.marqueeItems || []).map((item) => item.trim()).filter(Boolean);
@@ -321,11 +344,16 @@ export const HeroKatanaSplit: React.FC<HeroKatanaSplitProps> = (props) => {
     };
 
     const measurePinnedTop = () => {
+      const chromeEl = document.querySelector<HTMLElement>('[data-storefront-chrome="true"]');
       const headerEl = document.querySelector<HTMLElement>('[data-storefront-header="true"]');
+      const targetEl = chromeEl || headerEl;
+      const isSticky = headerEl ? headerEl.dataset.headerSticky === 'true' : true;
       const nextTop =
-        headerEl && headerEl.dataset.headerSticky === 'true'
-          ? Math.round(headerEl.getBoundingClientRect().height)
-          : 0;
+        targetEl && isSticky
+          ? Math.round(targetEl.getBoundingClientRect().height)
+          : targetEl
+            ? 0
+            : 64;
       pinnedTopRef.current = nextTop;
       stage.style.setProperty('--hero-pin-top', `${nextTop}px`);
     };
@@ -729,9 +757,11 @@ export const HeroKatanaSplit: React.FC<HeroKatanaSplitProps> = (props) => {
 
     syncLayout();
 
+    const chromeEl = document.querySelector<HTMLElement>('[data-storefront-chrome="true"]');
     const headerEl = document.querySelector<HTMLElement>('[data-storefront-header="true"]');
     const ro = new ResizeObserver(syncLayout);
-    if (headerEl) ro.observe(headerEl);
+    if (chromeEl) ro.observe(chromeEl);
+    else if (headerEl) ro.observe(headerEl);
     ro.observe(stickyEl);
     if (boxRef.current) ro.observe(boxRef.current);
 
@@ -756,7 +786,6 @@ export const HeroKatanaSplit: React.FC<HeroKatanaSplitProps> = (props) => {
     props.revealBackgroundBlurPx,
     props.revealBackgroundParallax,
     reducedMotion,
-    activeLogoUrl,
   ]);
 
   const logoMaxW = isMobile ? props.heroLogoMaxWidthMobile : props.heroLogoMaxWidthDesktop;
@@ -823,31 +852,74 @@ export const HeroKatanaSplit: React.FC<HeroKatanaSplitProps> = (props) => {
     );
   }
 
-  const renderForeground = () =>
-    props.frontMediaMode === 'text' ? (
-      <div className="py-10 text-center select-none">
-        <span className="font-serif text-5xl sm:text-7xl md:text-8xl uppercase tracking-[0.24em] text-[#F5F5F5] drop-shadow-[0_18px_40px_rgba(0,0,0,0.85)]">
-          {props.frontText || 'ETHEREAL'}
-        </span>
+  const syncSlashAngleFromBox = () => {
+    const box = boxRef.current;
+    if (!box) return;
+    const rect = box.getBoundingClientRect();
+    if (rect.width > 10 && rect.height > 10) {
+      const rad = Math.atan2(-0.44 * rect.height, rect.width);
+      slashAngleRadRef.current = rad;
+      const t = `translate(-50%, -50%) rotate(${(rad * (180 / Math.PI)).toFixed(3)}deg)`;
+      if (beamRef.current) beamRef.current.style.transform = t;
+      if (seamRef.current) seamRef.current.style.transform = t;
+    }
+  };
+
+  const renderForeground = (isPrimary: boolean) => {
+    if (props.frontMediaMode === 'text') {
+      return (
+        <div className="py-10 text-center select-none">
+          <span className="font-serif text-5xl sm:text-7xl md:text-8xl uppercase tracking-[0.24em] text-[#F5F5F5] drop-shadow-[0_18px_40px_rgba(0,0,0,0.85)]">
+            {props.frontText || 'ETHEREAL'}
+          </span>
+        </div>
+      );
+    }
+
+    if (props.isStoreLoading && !hasCustomLogo) {
+      return (
+        <div
+          aria-hidden="true"
+          className="w-full min-h-[120px] sm:min-h-[180px] bg-gradient-to-r from-[#0E0E10] via-[#1A1A1E] to-[#0E0E10] animate-pulse"
+        />
+      );
+    }
+
+    const showImmediate = !hasCustomLogo || logoLoadFailed || logoLoaded;
+    return (
+      <div className="relative w-full">
+        {!showImmediate && (
+          <div
+            aria-hidden="true"
+            className="w-full min-h-[120px] sm:min-h-[180px] bg-gradient-to-r from-[#0E0E10] via-[#1A1A1E] to-[#0E0E10] animate-pulse"
+          />
+        )}
+        <img
+          ref={isPrimary ? primaryLogoImgRef : undefined}
+          src={activeLogoUrl}
+          alt={props.heroLogoAlt || 'ETHEREAL'}
+          loading="eager"
+          decoding="sync"
+          fetchPriority="high"
+          onLoad={() => {
+            if (isPrimary) {
+              setLogoLoaded(true);
+              syncSlashAngleFromBox();
+            }
+          }}
+          onError={() => {
+            if (isPrimary && hasCustomLogo && !logoLoadFailed) {
+              setLogoLoadFailed(true);
+              setLogoLoaded(true);
+            }
+          }}
+          className={`transition-opacity duration-150 ease-out ${
+            showImmediate ? 'opacity-100' : 'opacity-0 absolute inset-0'
+          }`}
+        />
       </div>
-    ) : (
-      <img
-        src={activeLogoUrl}
-        alt={props.heroLogoAlt || 'ETHEREAL'}
-        onLoad={() => {
-          const box = boxRef.current;
-          if (!box) return;
-          const rect = box.getBoundingClientRect();
-          if (rect.width > 10 && rect.height > 10) {
-            const rad = Math.atan2(-0.44 * rect.height, rect.width);
-            slashAngleRadRef.current = rad;
-            const t = `translate(-50%, -50%) rotate(${(rad * (180 / Math.PI)).toFixed(3)}deg)`;
-            if (beamRef.current) beamRef.current.style.transform = t;
-            if (seamRef.current) seamRef.current.style.transform = t;
-          }
-        }}
-      />
     );
+  };
 
   return (
     <>
@@ -885,10 +957,10 @@ export const HeroKatanaSplit: React.FC<HeroKatanaSplitProps> = (props) => {
               }}
             >
               <div className="logo-half logo-half-top" ref={topHalfRef}>
-                {renderForeground()}
+                {renderForeground(true)}
               </div>
               <div className="logo-half logo-half-bottom" ref={bottomHalfRef}>
-                {renderForeground()}
+                {renderForeground(false)}
               </div>
               <div className="slash-seam" ref={seamRef} />
               <div className="slash-beam" ref={beamRef} />

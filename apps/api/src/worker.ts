@@ -3,7 +3,7 @@ import { cors } from 'hono/cors';
 import { nowUtcIso, toPublicOrderLimits } from '@ethereal/shared';
 import type { Env } from './types.js';
 import { ensureSeeded } from './seed.js';
-import { getSiteBundle, listProducts, readStoredOrderLimits } from './services/catalog.js';
+import { getSiteBundle, getStorefrontBootstrapData, listProducts } from './services/catalog.js';
 import { getAuthenticatedAdmin } from './services/auth.js';
 import {
   cancelOrderByCustomerHandler,
@@ -21,7 +21,86 @@ import { createAdminRoutes } from './routes/admin.js';
 
 import { SEED_MEDIA_SPECS } from './seed-assets.js';
 
-function resolveAllowedOrigin(env: Env, origin: string | undefined): string {
+const BOOTSTRAP_EDGE_CACHE_QUERY = '?v=edge1';
+const BOOTSTRAP_CACHE_CONTROL = 'public, max-age=30, s-maxage=60, stale-while-revalidate=300';
+
+function getSafeEdgeCache(): Cache | undefined {
+  try {
+    return typeof caches !== 'undefined'
+      ? (caches as unknown as { default?: Cache }).default
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function getBootstrapCacheKey(requestUrl: string): Request {
+  const url = new URL(requestUrl);
+  return new Request(`${url.origin}/api/storefront/bootstrap${BOOTSTRAP_EDGE_CACHE_QUERY}`, {
+    method: 'GET',
+  });
+}
+
+export async function invalidateStorefrontBootstrapCache(requestUrl: string): Promise<void> {
+  const edgeCache = getSafeEdgeCache();
+  if (!edgeCache) return;
+  try {
+    await edgeCache.delete(getBootstrapCacheKey(requestUrl));
+  } catch {
+    // Non-blocking best-effort purge
+  }
+}
+
+function computeWeakEtag(payload: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < payload.length; i++) {
+    hash ^= payload.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const unsigned = (hash >>> 0).toString(16);
+  return `W/"${payload.length.toString(16)}-${unsigned}"`;
+}
+
+function ifNoneMatchMatches(headerVal: string | undefined, etag: string): boolean {
+  if (!headerVal) return false;
+  const trimmed = headerVal.trim();
+  if (trimmed === '*') return true;
+  const normalize = (tag: string) => tag.trim().replace(/^W\//i, '');
+  const target = normalize(etag);
+  return trimmed.split(',').some((candidate) => normalize(candidate) === target);
+}
+
+function applyPerRequestCorsHeaders(headers: Headers, env: Env, origin: string | undefined): void {
+  headers.delete('Access-Control-Allow-Origin');
+  headers.delete('Access-Control-Allow-Credentials');
+  const allowedOrigin = resolveAllowedOrigin(env, origin);
+  if (allowedOrigin) {
+    headers.set('Access-Control-Allow-Origin', allowedOrigin);
+    headers.set('Access-Control-Allow-Credentials', 'true');
+  }
+  headers.set('Vary', 'Origin');
+  headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+}
+
+function matchesPagesPreviewSubdomain(normalizedOrigin: string, allowedEntry: string): boolean {
+  let candidateUrl: URL;
+  let allowedUrl: URL;
+  try {
+    candidateUrl = new URL(normalizedOrigin);
+    allowedUrl = new URL(allowedEntry);
+  } catch {
+    return false;
+  }
+  if (candidateUrl.protocol !== 'https:' || allowedUrl.protocol !== 'https:') return false;
+  if (!allowedUrl.hostname.endsWith('.pages.dev')) return false;
+  const suffix = `.${allowedUrl.hostname}`;
+  if (!candidateUrl.hostname.endsWith(suffix)) return false;
+  const previewLabel = candidateUrl.hostname.slice(0, -suffix.length);
+  return /^[a-z0-9-]+$/i.test(previewLabel) && previewLabel.length > 0;
+}
+
+export function resolveAllowedOrigin(env: Env, origin: string | undefined): string {
   const allowed = (env.ALLOWED_ORIGINS || 'http://localhost:3000')
     .split(',')
     .map((s) => s.trim().replace(/\/$/, ''))
@@ -31,6 +110,9 @@ function resolveAllowedOrigin(env: Env, origin: string | undefined): string {
   if (!origin) return allowed[0] || '';
   const normalized = origin.trim().replace(/\/$/, '');
   if (allowed.includes(normalized)) {
+    return origin;
+  }
+  if (allowed.some((entry) => matchesPagesPreviewSubdomain(normalized, entry))) {
     return origin;
   }
   // Only allow AI Studio dev preview origins in non-production environments
@@ -138,16 +220,89 @@ export function createApiApp() {
       }
     }
 
-    const bundle = await getSiteBundle(c.env, mode);
-    if (!bundle) {
+    const requestOrigin = c.req.header('Origin');
+    const ifNoneMatch = c.req.header('If-None-Match');
+    const edgeCache = mode === 'published' ? getSafeEdgeCache() : undefined;
+    const cacheKey = mode === 'published' ? getBootstrapCacheKey(c.req.url) : null;
+
+    if (edgeCache && cacheKey) {
+      try {
+        const cached = await edgeCache.match(cacheKey);
+        if (cached) {
+          const cachedEtag = cached.headers.get('ETag') || '';
+          if (cachedEtag && ifNoneMatchMatches(ifNoneMatch, cachedEtag)) {
+            const notModHeaders = new Headers({
+              ETag: cachedEtag,
+              'Cache-Control': BOOTSTRAP_CACHE_CONTROL,
+            });
+            applyPerRequestCorsHeaders(notModHeaders, c.env, requestOrigin);
+            return new Response(null, { status: 304, headers: notModHeaders });
+          }
+          const hitHeaders = new Headers(cached.headers);
+          hitHeaders.set('Cache-Control', BOOTSTRAP_CACHE_CONTROL);
+          applyPerRequestCorsHeaders(hitHeaders, c.env, requestOrigin);
+          return new Response(cached.body, { status: cached.status, headers: hitHeaders });
+        }
+      } catch {
+        // Proceed to origin D1 read on cache failure
+      }
+    }
+
+    const data = await getStorefrontBootstrapData(c.env, mode);
+    if (!data) {
       return c.json({ error: 'Site configuration unavailable' }, 503);
     }
-    const products = await listProducts(c.env, { includeNonPublished: false });
-    const { results: categories } = await c.env.DB.prepare(
-      `SELECT id, name, slug, description, sort_order FROM categories WHERE is_active = 1 ORDER BY sort_order ASC, name ASC`
-    ).all();
-    const orderLimits = toPublicOrderLimits(await readStoredOrderLimits(c.env));
-    return c.json({ bundle, products, categories, orderLimits });
+
+    const payload = JSON.stringify({
+      bundle: data.bundle,
+      products: data.products,
+      categories: data.categories,
+      orderLimits: toPublicOrderLimits(data.orderLimits),
+    });
+
+    if (mode === 'draft') {
+      const draftHeaders = new Headers({
+        'content-type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      applyPerRequestCorsHeaders(draftHeaders, c.env, requestOrigin);
+      return new Response(payload, { status: 200, headers: draftHeaders });
+    }
+
+    const etag = computeWeakEtag(payload);
+    if (ifNoneMatchMatches(ifNoneMatch, etag)) {
+      const notModHeaders = new Headers({
+        ETag: etag,
+        'Cache-Control': BOOTSTRAP_CACHE_CONTROL,
+      });
+      applyPerRequestCorsHeaders(notModHeaders, c.env, requestOrigin);
+      return new Response(null, { status: 304, headers: notModHeaders });
+    }
+
+    if (edgeCache && cacheKey) {
+      const cacheEntry = new Response(payload, {
+        status: 200,
+        headers: {
+          'content-type': 'application/json; charset=utf-8',
+          ETag: etag,
+          'Cache-Control': BOOTSTRAP_CACHE_CONTROL,
+        },
+      });
+      const putPromise = edgeCache.put(cacheKey, cacheEntry).catch(() => {});
+      try {
+        c.executionCtx.waitUntil(putPromise);
+      } catch {
+        // Node dev server / Vitest has no ExecutionContext
+      }
+    }
+
+    const responseHeaders = new Headers({
+      'content-type': 'application/json; charset=utf-8',
+      ETag: etag,
+      'Cache-Control': BOOTSTRAP_CACHE_CONTROL,
+    });
+    applyPerRequestCorsHeaders(responseHeaders, c.env, requestOrigin);
+    return new Response(payload, { status: 200, headers: responseHeaders });
   });
 
   app.get('/api/storefront/products', async (c) => {

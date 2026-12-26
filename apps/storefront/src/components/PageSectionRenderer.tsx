@@ -33,18 +33,22 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
       <div className="absolute inset-0 overflow-hidden pointer-events-none select-none">
         {bgDesktop && (
           <img
-            src={bgDesktop}
+            src={optimizeCloudinaryDeliveryUrl(bgDesktop, 1200)}
             alt=""
             aria-hidden="true"
+            loading="lazy"
+            decoding="async"
             style={{ objectPosition: focalPoint, objectFit: fit }}
             className="hidden md:block w-full h-full"
           />
         )}
         {(bgMobile || bgDesktop) && (
           <img
-            src={bgMobile || bgDesktop || ''}
+            src={optimizeCloudinaryDeliveryUrl(bgMobile || bgDesktop || '', 1200)}
             alt=""
             aria-hidden="true"
+            loading="lazy"
+            decoding="async"
             style={{ objectPosition: focalPoint, objectFit: fit }}
             className="block md:hidden w-full h-full"
           />
@@ -116,6 +120,7 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
           marqueeEnabled={section.marqueeEnabled ?? true}
           marqueeSpeedSeconds={section.marqueeSpeedSeconds ?? 28}
           marqueeItems={section.marqueeItems || []}
+          isStoreLoading={loading}
         />
       </div>
     );
@@ -330,6 +335,9 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
             <MediaImage
               src={fgUrl}
               alt={section.heading || 'ETHEREAL editorial image'}
+              loading="lazy"
+              decoding="async"
+              optimizeWidth={1200}
               className="w-full h-full object-cover"
             />
           </div>

@@ -145,7 +145,7 @@ describe('heroSliceMath', () => {
     const raw = 'https://res.cloudinary.com/cslaqsdf/image/upload/v123/ethereal/hero.png';
     const opt = optimizeCloudinaryUrl(raw, 1600);
     expect(opt).toBe(
-      'https://res.cloudinary.com/cslaqsdf/image/upload/f_auto,q_auto,w_1600,c_limit/v123/ethereal/hero.png'
+      'https://res.cloudinary.com/cslaqsdf/image/upload/f_auto,q_auto,w_1600,c_limit,dpr_auto/v123/ethereal/hero.png'
     );
     expect(optimizeCloudinaryUrl(opt, 1600)).toBe(opt);
     expect(optimizeCloudinaryUrl('/api/media/object/hero.svg')).toBe('/api/media/object/hero.svg');
@@ -211,5 +211,29 @@ describe('heroSliceMath', () => {
     expect(endFrame.logoOpacity).toBe(0);
     expect(endFrame.bgProgress).toBe(1);
     expect(endFrame.revealProgress).toBe(1);
+  });
+
+  it('has zero dead pre-scroll delay with combined Announcement Bar + Header sticky chrome height', () => {
+    // Desktop: Announcement bar (33px) + Header (64px) = 97px unified pinnedTop
+    const desktopPinned = 97;
+    const desktopRest = computePinnedScrollMetrics(desktopPinned, 1940, desktopPinned, 803);
+    expect(desktopRest.scrolledPx).toBe(0);
+    expect(desktopRest.progress).toBe(0);
+
+    const desktopFirstScroll = computePinnedScrollMetrics(desktopPinned - 10, 1940, desktopPinned, 803);
+    expect(desktopFirstScroll.scrolledPx).toBe(10);
+    expect(desktopFirstScroll.progress).toBeGreaterThan(0);
+    expect(computeInstantHeroFrame(desktopFirstScroll.progress, desktopFirstScroll.scrolledPx).shouldTriggerSlash).toBe(true);
+
+    // Mobile 390px: Wrapped 2-line Announcement bar (52px) + Header (64px) = 116px unified pinnedTop
+    const mobilePinned = 116;
+    const mobileRest = computePinnedScrollMetrics(mobilePinned, 1420, mobilePinned, 728);
+    expect(mobileRest.scrolledPx).toBe(0);
+    expect(mobileRest.progress).toBe(0);
+
+    const mobileFirstScroll = computePinnedScrollMetrics(mobilePinned - 12, 1420, mobilePinned, 728);
+    expect(mobileFirstScroll.scrolledPx).toBe(12);
+    expect(mobileFirstScroll.progress).toBeGreaterThan(0);
+    expect(computeInstantHeroFrame(mobileFirstScroll.progress, mobileFirstScroll.scrolledPx).sliced).toBe(true);
   });
 });

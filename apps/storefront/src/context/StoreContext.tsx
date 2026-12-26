@@ -23,6 +23,7 @@ import {
   type PublicOrderLimits,
   type SiteBundle,
 } from '@ethereal/shared';
+import { HERO_LOGO_PRELOAD_KEY, optimizeCloudinaryDeliveryUrl } from '../utils/media';
 
 export interface StoredCartItem {
   productId: string;
@@ -99,7 +100,22 @@ const FALLBACK_BUNDLE: SiteBundle = {
 const CART_STORAGE_KEY = 'ethereal_cart_v1';
 const STORE_CACHE_KEY = 'ethereal_storefront_cache_v1';
 const BOOTSTRAP_TIMEOUT_MS = 12000;
-const API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '/api').replace(/\/$/, '');
+const BOOTSTRAP_RETRY_DELAYS_MS = [600, 1500] as const;
+
+const RAW_VITE_API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '')
+  .trim()
+  .replace(/\/$/, '');
+
+const IS_PAGES_PROD =
+  typeof window !== 'undefined' &&
+  !import.meta.env.DEV &&
+  window.location.hostname.endsWith('.pages.dev');
+
+const API_BASE = IS_PAGES_PROD ? '/api' : (RAW_VITE_API_BASE || '/api');
+
+const FALLBACK_ABSOLUTE_API_BASE = /^https?:\/\//i.test(RAW_VITE_API_BASE)
+  ? RAW_VITE_API_BASE
+  : '';
 
 interface StoreCachePayload {
   bundle: SiteBundle;
@@ -188,10 +204,72 @@ function writeStoreCache(
   }
 }
 
+function isTransientBootstrapError(err: unknown): boolean {
+  if (err instanceof DOMException && err.name === 'AbortError') return true;
+  if (err instanceof TypeError) return true;
+  if (err instanceof Error) {
+    const msg = err.message.toLowerCase();
+    return (
+      msg.includes('load failed') ||
+      msg.includes('failed to fetch') ||
+      msg.includes('network') ||
+      msg.includes('timeout')
+    );
+  }
+  return false;
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+function extractHeroLogoPreloadUrl(bundle: SiteBundle): string {
+  const homePage = bundle.pages.find((p) => p.slug === '/');
+  const hero = homePage?.sections.find((s) => s.type === 'hero' && s.visible);
+  if (!hero || hero.frontMediaMode === 'text') return '';
+  const raw = (hero.heroLogoImageUrl || hero.frontImageUrl || '').trim();
+  if (!raw) return '';
+  return optimizeCloudinaryDeliveryUrl(resolveAssetUrl(raw), 1200);
+}
+
+function syncHeroLogoPreload(url: string): void {
+  if (typeof document === 'undefined') return;
+  const linkId = 'eth-hero-logo-preload';
+  const existing = document.getElementById(linkId) as HTMLLinkElement | null;
+  try {
+    if (url && /^https?:\/\//i.test(url)) {
+      localStorage.setItem(HERO_LOGO_PRELOAD_KEY, url);
+    } else {
+      localStorage.removeItem(HERO_LOGO_PRELOAD_KEY);
+    }
+  } catch {
+    // Ignore storage quota/privacy failures
+  }
+  if (!url) {
+    if (existing) existing.remove();
+    return;
+  }
+  if (existing) {
+    if (existing.href !== url) existing.href = url;
+    return;
+  }
+  const alreadyPresent = Array.from(document.head.querySelectorAll<HTMLLinkElement>('link[rel="preload"][as="image"]'))
+    .some((el) => el.href === url || el.getAttribute('href') === url);
+  if (alreadyPresent) return;
+  const link = document.createElement('link');
+  link.id = linkId;
+  link.rel = 'preload';
+  link.as = 'image';
+  link.href = url;
+  link.setAttribute('fetchpriority', 'high');
+  document.head.appendChild(link);
+}
+
 export function resolveAssetUrl(url: string | null | undefined): string {
   if (!url) return '';
-  if (url.startsWith('/api/') && /^https?:\/\//i.test(API_BASE)) {
-    const apiRoot = API_BASE.replace(/\/api$/, '');
+  const effectiveBase = API_BASE.startsWith('http') ? API_BASE : '';
+  if (url.startsWith('/api/') && effectiveBase) {
+    const apiRoot = effectiveBase.replace(/\/api$/, '');
     return `${apiRoot}${url}`;
   }
   return url;
@@ -216,8 +294,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [orderLimits, setOrderLimits] = useState<PublicOrderLimits>(
     initialCache?.orderLimits ?? toPublicOrderLimits(DEFAULT_ORDER_LIMITS)
   );
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialCache);
   const [error, setError] = useState<string | null>(null);
+  const hasCacheRef = useRef(Boolean(initialCache));
 
   const [cart, setCart] = useState<StoredCartItem[]>(() => {
     try {
@@ -244,54 +323,90 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [cart]);
 
   const refreshStore = useCallback(async () => {
-    setLoading(true);
+    if (!hasCacheRef.current) {
+      setLoading(true);
+    }
     setError(null);
-    const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), BOOTSTRAP_TIMEOUT_MS);
-    try {
-      const urlParams = new URLSearchParams(window.location.search);
-      const previewToken = urlParams.get('previewToken');
-      const qs = isPreviewMode
-        ? `?preview=draft${previewToken ? `&previewToken=${encodeURIComponent(previewToken)}` : ''}`
-        : '';
-      const res = await fetch(`${API_BASE}/storefront/bootstrap${qs}`, {
-        signal: controller.signal,
-      });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+
+    const urlParams = new URLSearchParams(window.location.search);
+    const previewToken = urlParams.get('previewToken');
+    const qs = isPreviewMode
+      ? `?preview=draft${previewToken ? `&previewToken=${encodeURIComponent(previewToken)}` : ''}`
+      : '';
+
+    const fetchOnce = async (base: string): Promise<Response> => {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), BOOTSTRAP_TIMEOUT_MS);
+      try {
+        return await fetch(`${base}/storefront/bootstrap${qs}`, {
+          signal: controller.signal,
+        });
+      } finally {
+        window.clearTimeout(timeoutId);
       }
-      const data = (await res.json()) as {
-        bundle: SiteBundle;
-        products: Product[];
-        categories?: StoreCategory[];
-        orderLimits?: PublicOrderLimits;
-      };
-      if (data.bundle) setBundle(data.bundle);
-      if (Array.isArray(data.products)) setProducts(data.products);
-      const nextCategories = Array.isArray(data.categories) ? data.categories : [];
-      setCategories(nextCategories);
-      let nextLimits: PublicOrderLimits | undefined;
-      if (data.orderLimits && typeof data.orderLimits === 'object') {
-        nextLimits = {
-          ...toPublicOrderLimits(DEFAULT_ORDER_LIMITS),
-          ...data.orderLimits,
+    };
+
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt <= BOOTSTRAP_RETRY_DELAYS_MS.length; attempt++) {
+      try {
+        let res = await fetchOnce(API_BASE);
+        // Fallback if same-origin /api proxy returns 404 and an absolute VITE_API_BASE_URL is configured
+        if (res.status === 404 && API_BASE === '/api' && FALLBACK_ABSOLUTE_API_BASE) {
+          res = await fetchOnce(FALLBACK_ABSOLUTE_API_BASE);
+        }
+        if (res.status >= 500) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data = (await res.json()) as {
+          bundle: SiteBundle;
+          products: Product[];
+          categories?: StoreCategory[];
+          orderLimits?: PublicOrderLimits;
         };
-        setOrderLimits(nextLimits);
-        setCart((prev) => sanitizeStoredCart(prev, nextLimits!));
+        if (data.bundle) {
+          setBundle(data.bundle);
+          syncHeroLogoPreload(extractHeroLogoPreloadUrl(data.bundle));
+        }
+        if (Array.isArray(data.products)) setProducts(data.products);
+        const nextCategories = Array.isArray(data.categories) ? data.categories : [];
+        setCategories(nextCategories);
+        let nextLimits: PublicOrderLimits | undefined;
+        if (data.orderLimits && typeof data.orderLimits === 'object') {
+          nextLimits = {
+            ...toPublicOrderLimits(DEFAULT_ORDER_LIMITS),
+            ...data.orderLimits,
+          };
+          setOrderLimits(nextLimits);
+          setCart((prev) => sanitizeStoredCart(prev, nextLimits!));
+        }
+        if (!isPreviewMode && data.bundle && Array.isArray(data.products)) {
+          hasCacheRef.current = true;
+          writeStoreCache(data.bundle, data.products, nextCategories, nextLimits);
+        }
+        setLoading(false);
+        return;
+      } catch (err) {
+        lastErr = err;
+        const isHttp5xx = err instanceof Error && /^HTTP 5\d\d$/.test(err.message);
+        const shouldRetry =
+          attempt < BOOTSTRAP_RETRY_DELAYS_MS.length &&
+          (isTransientBootstrapError(err) || isHttp5xx);
+        if (!shouldRetry) break;
+        await waitMs(BOOTSTRAP_RETRY_DELAYS_MS[attempt]);
       }
-      if (!isPreviewMode && data.bundle && Array.isArray(data.products)) {
-        writeStoreCache(data.bundle, data.products, nextCategories, nextLimits);
-      }
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
+    }
+
+    if (!hasCacheRef.current) {
+      if (lastErr instanceof DOMException && lastErr.name === 'AbortError') {
         setError('Connection timed out. Please retry.');
       } else {
-        setError(err instanceof Error ? err.message : 'Failed to load store');
+        setError(lastErr instanceof Error ? lastErr.message : 'Failed to load store');
       }
-    } finally {
-      window.clearTimeout(timeoutId);
-      setLoading(false);
     }
+    setLoading(false);
   }, [isPreviewMode]);
 
   useEffect(() => {

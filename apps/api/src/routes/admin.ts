@@ -62,6 +62,40 @@ export function createAdminRoutes() {
   const resolveAdminRedirectBase = (c: { env: Env }) =>
     (c.env.ADMIN_APP_URL || '').trim().replace(/\/$/, '') || '/admin/';
 
+  admin.use('*', async (c, next) => {
+    await next();
+    const method = c.req.method.toUpperCase();
+    if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return;
+    if (!c.res || c.res.status >= 400) return;
+    const reqPath = c.req.path;
+    if (
+      reqPath.includes('/auth/') ||
+      reqPath.includes('/notifications/') ||
+      reqPath.includes('/retention/dry-run')
+    ) {
+      return;
+    }
+    try {
+      const edgeCache =
+        typeof caches !== 'undefined'
+          ? (caches as unknown as { default?: Cache }).default
+          : undefined;
+      if (!edgeCache) return;
+      const url = new URL(c.req.url);
+      const cacheKey = new Request(`${url.origin}/api/storefront/bootstrap?v=edge1`, {
+        method: 'GET',
+      });
+      const purgePromise = edgeCache.delete(cacheKey).catch(() => {});
+      try {
+        c.executionCtx.waitUntil(purgePromise);
+      } catch {
+        // Node dev server / Vitest has no ExecutionContext
+      }
+    } catch {
+      // Best-effort non-blocking invalidation
+    }
+  });
+
   // --- Auth & Owner Bootstrap Routes ---
   admin.get('/auth/status', getAuthStatusHandler);
   admin.post('/auth/bootstrap', bootstrapOwnerHandler);

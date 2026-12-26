@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Gem, Layers, Minus, Plus, ShieldCheck, Shirt, ShoppingCart, Star, Zap } from 'lucide-react';
 import { DEFAULT_PAGES, effectiveUnitPricePaisa, formatPKR } from '@ethereal/shared';
 import { useStore } from '../context/StoreContext';
-import { MediaImage } from '../components/MediaImage';
+import { MediaImage, optimizeCloudinaryDeliveryUrl } from '../components/MediaImage';
 
 export function ProductDetailPage() {
   const { slug } = useParams<{ slug: string }>();
@@ -196,13 +196,22 @@ export function ProductDetailPage() {
       {(bgDesktop || bgMobile) && (
         <div className="absolute inset-0 pointer-events-none select-none">
           {bgDesktop && (
-            <img src={bgDesktop} alt="" aria-hidden="true" className="hidden md:block w-full h-full object-cover" />
+            <img
+              src={optimizeCloudinaryDeliveryUrl(bgDesktop, 1200)}
+              alt=""
+              aria-hidden="true"
+              loading="lazy"
+              decoding="async"
+              className="hidden md:block w-full h-full object-cover"
+            />
           )}
           {(bgMobile || bgDesktop) && (
             <img
-              src={bgMobile || bgDesktop || ''}
+              src={optimizeCloudinaryDeliveryUrl(bgMobile || bgDesktop || '', 1200)}
               alt=""
               aria-hidden="true"
+              loading="lazy"
+              decoding="async"
               className="block md:hidden w-full h-full object-cover"
             />
           )}
@@ -247,6 +256,10 @@ export function ProductDetailPage() {
                         alt={img.altText || product.name}
                         focalPoint={img.focalPoint}
                         fallbackLabel={product.name}
+                        loading={isActive ? 'eager' : 'lazy'}
+                        decoding={isActive ? 'sync' : 'async'}
+                        fetchPriority={isActive ? 'high' : undefined}
+                        optimizeWidth={1100}
                         className="w-full h-full object-cover"
                       />
                     </div>
@@ -279,6 +292,9 @@ export function ProductDetailPage() {
                     <MediaImage
                       src={img.url}
                       alt={img.altText || product.name}
+                      loading="lazy"
+                      decoding="async"
+                      optimizeWidth={240}
                       className="w-full h-full object-cover"
                     />
                   </button>
@@ -422,7 +438,11 @@ export function ProductDetailPage() {
                         ? 'Out of stock'
                         : isOrderLimitReached
                           ? `Limit reached (max ${orderLimits.maxQtyPerVariant}/size, ${orderLimits.maxTotalUnitsPerOrder}/order)`
-                          : activeVariant.stock <= activeVariant.lowStockThreshold
+                          : activeVariant.stock <=
+                              (typeof activeVariant.lowStockThreshold === 'number' &&
+                              Number.isFinite(activeVariant.lowStockThreshold)
+                                ? activeVariant.lowStockThreshold
+                                : 5)
                             ? `Only ${activeVariant.stock} left`
                             : 'In stock'}
                     </span>
