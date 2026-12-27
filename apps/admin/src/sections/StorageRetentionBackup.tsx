@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Cloud, Database, Download, HardDrive, RefreshCw, RotateCcw, ShieldCheck, Trash2 } from 'lucide-react';
 import { formatKarachiDateTime, type StorageReport } from '@ethereal/shared';
-import { adminFetch, API_BASE, getMemorySessionToken, type AdminUser } from '../api';
+import { adminFetch, adminRawFetch, type AdminUser } from '../api';
 import { ConfirmModal } from '../components/ConfirmModal';
 
 export function StorageRetentionBackup({
@@ -354,11 +354,7 @@ export function StorageRetentionBackup({
     setErr(null);
     setMsg(null);
     try {
-      const tok = getMemorySessionToken();
-      const res = await fetch(`${API_BASE}/admin/backups/export-sanitized`, {
-        credentials: 'include',
-        headers: tok ? { Authorization: `Bearer ${tok}` } : {},
-      });
+      const res = await adminRawFetch('/admin/backups/export-sanitized');
       if (!res.ok) {
         const errBody = await res.json().catch(() => null);
         throw new Error((errBody as { error?: string } | null)?.error || `Export failed (HTTP ${res.status})`);

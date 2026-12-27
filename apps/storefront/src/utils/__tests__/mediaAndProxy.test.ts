@@ -155,3 +155,108 @@ describe('Cloudflare Pages /api/* proxy function', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Storefront apiClient normalization & automatic Worker failover', () => {
+  it('normalizes missing /api suffix, unset values, /api, and .pages.dev URLs to DEFAULT_WORKER_API_BASE', async () => {
+    const client = await import('../apiClient');
+    expect(client.normalizeWorkerApiBase(undefined, 'ethereal-store.pages.dev')).toBe(
+      client.DEFAULT_WORKER_API_BASE
+    );
+    expect(client.normalizeWorkerApiBase('/api', 'ethereal-store.pages.dev')).toBe(
+      client.DEFAULT_WORKER_API_BASE
+    );
+    expect(
+      client.normalizeWorkerApiBase('https://ethereal-api.ethereal-shop-clo.workers.dev', 'ethereal-store.pages.dev')
+    ).toBe('https://ethereal-api.ethereal-shop-clo.workers.dev/api');
+    expect(
+      client.normalizeWorkerApiBase('https://ethereal-store.pages.dev/api', 'ethereal-store.pages.dev')
+    ).toBe(client.DEFAULT_WORKER_API_BASE);
+  });
+
+  it('switches permanently to Worker URL on 200 text/html bootstrap, notifies subscribers, and rewrites resolveAssetUrl', async () => {
+    vi.resetModules();
+    vi.stubGlobal('window', {
+      location: {
+        hostname: 'ethereal-store.pages.dev',
+        origin: 'https://ethereal-store.pages.dev',
+        port: '',
+      },
+    });
+    const client = await import('../apiClient');
+    client.resetStorefrontApiFallbackForTest();
+
+    const listener = vi.fn();
+    const unsub = client.subscribeStorefrontFallback(listener);
+
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        calls.push(url);
+        if (url === '/api/storefront/bootstrap') {
+          return new Response('<!doctype html><html></html>', {
+            status: 200,
+            headers: { 'content-type': 'text/html; charset=utf-8' },
+          });
+        }
+        return new Response(JSON.stringify({ bundle: {}, products: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      })
+    );
+
+    const res = await client.storefrontFetch('/storefront/bootstrap');
+    expect(res.status).toBe(200);
+    expect(calls).toEqual([
+      '/api/storefront/bootstrap',
+      `${client.DEFAULT_WORKER_API_BASE}/storefront/bootstrap`,
+    ]);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(client.getActiveStorefrontApiBase()).toBe(client.DEFAULT_WORKER_API_BASE);
+    expect(client.resolveAssetUrl('/api/media/object/seed%2Flogo.svg')).toBe(
+      'https://ethereal-api.ethereal-shop-clo.workers.dev/api/media/object/seed%2Flogo.svg'
+    );
+    unsub();
+  });
+
+  it('retries POST /storefront/checkout against Worker URL on HTTP 405 with JSON body intact', async () => {
+    vi.resetModules();
+    vi.stubGlobal('window', {
+      location: {
+        hostname: 'ethereal-store.pages.dev',
+        origin: 'https://ethereal-store.pages.dev',
+        port: '',
+      },
+    });
+    const client = await import('../apiClient');
+    client.resetStorefrontApiFallbackForTest();
+
+    const payload = JSON.stringify({ idempotencyKey: 'idem-1', paymentMethod: 'COD' });
+    let capturedBody = '';
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/storefront/checkout') {
+        return new Response('Method Not Allowed', { status: 405 });
+      }
+      expect(url).toBe(`${client.DEFAULT_WORKER_API_BASE}/storefront/checkout`);
+      expect(init?.method).toBe('POST');
+      capturedBody = String(init?.body || '');
+      return new Response(JSON.stringify({ orderNumber: 'ETH-999' }), {
+        status: 201,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', mockFetch);
+
+    const res = await client.storefrontFetch('/storefront/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+    });
+    expect(res.status).toBe(201);
+    expect(capturedBody).toBe(payload);
+    expect(await res.json()).toEqual({ orderNumber: 'ETH-999' });
+  });
+});

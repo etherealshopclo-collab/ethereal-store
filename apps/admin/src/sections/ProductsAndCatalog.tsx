@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatPKR, paisaToPkr, pkrToPaisa, type Category, type Product } from '@ethereal/shared';
-import { adminFetch, API_BASE, getMemorySessionToken, resolveAdminMediaUrl, type AdminUser } from '../api';
+import { adminFetch, adminRawFetch, resolveAdminMediaUrl, type AdminUser } from '../api';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { MediaPickerModal, type AdminMediaRow } from '../components/MediaPickerModal';
 
@@ -280,11 +280,7 @@ export function ProductsAndCatalog({
   const handleExportCsv = async () => {
     setErr(null);
     try {
-      const token = getMemorySessionToken();
-      const res = await fetch(`${API_BASE}/admin/products/export`, {
-        credentials: 'include',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
+      const res = await adminRawFetch('/admin/products/export');
       if (!res.ok) throw new Error(`Export failed (${res.status})`);
       const text = await res.text();
       const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });

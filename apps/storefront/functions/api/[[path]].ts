@@ -11,18 +11,23 @@ interface PagesFunctionContext {
 const DEFAULT_UPSTREAM_ORIGIN = 'https://ethereal-api.ethereal-shop-clo.workers.dev';
 
 const FORWARD_REQUEST_HEADERS = [
+  'authorization',
+  'cookie',
   'content-type',
   'accept',
   'if-none-match',
   'idempotency-key',
   'origin',
   'user-agent',
+  'x-requested-with',
 ] as const;
 
 const FORWARD_RESPONSE_HEADERS = [
   'content-type',
+  'content-disposition',
   'etag',
   'cache-control',
+  'location',
 ] as const;
 
 export function normalizeUpstreamOrigin(raw: string | undefined): string {
@@ -122,6 +127,11 @@ export async function handleApiProxy(context: PagesFunctionContext): Promise<Res
     }
   }
 
+  const clientIp = request.headers.get('cf-connecting-ip')?.trim();
+  if (clientIp) {
+    upstreamHeaders.set('x-ethereal-client-ip', clientIp);
+  }
+
   const method = request.method.toUpperCase();
   const hasBody = method !== 'GET' && method !== 'HEAD';
 
@@ -140,6 +150,20 @@ export async function handleApiProxy(context: PagesFunctionContext): Promise<Res
         responseHeaders.set(name, value);
       }
     }
+
+    const setCookieGetter = (upstreamRes.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
+    if (typeof setCookieGetter === 'function') {
+      const cookies = setCookieGetter.call(upstreamRes.headers);
+      for (const cookie of cookies) {
+        if (cookie) responseHeaders.append('set-cookie', cookie);
+      }
+    } else {
+      const singleCookie = upstreamRes.headers.get('set-cookie');
+      if (singleCookie) {
+        responseHeaders.append('set-cookie', singleCookie);
+      }
+    }
+
     responseHeaders.set('x-content-type-options', 'nosniff');
 
     const isNoBodyStatus = upstreamRes.status === 204 || upstreamRes.status === 304 || method === 'HEAD';

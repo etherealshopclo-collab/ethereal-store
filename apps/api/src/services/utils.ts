@@ -1,3 +1,4 @@
+import type { Context } from 'hono';
 import { normalizePakistaniPhone } from '@ethereal/shared';
 import type { Env } from '../types.js';
 
@@ -465,3 +466,89 @@ export async function verifyDraftPreviewToken(env: Env, token: string | undefine
   const expected = (await sha256Hex(`draft-preview:${exp}:${secret}`)).slice(0, 32);
   return constantTimeEqual(sig, expected);
 }
+
+function matchesPagesPreviewSubdomain(normalizedOrigin: string, allowedEntry: string): boolean {
+  let candidateUrl: URL;
+  let allowedUrl: URL;
+  try {
+    candidateUrl = new URL(normalizedOrigin);
+    allowedUrl = new URL(allowedEntry);
+  } catch {
+    return false;
+  }
+  if (candidateUrl.protocol !== 'https:' || allowedUrl.protocol !== 'https:') return false;
+  if (!allowedUrl.hostname.endsWith('.pages.dev')) return false;
+  const suffix = `.${allowedUrl.hostname}`;
+  if (!candidateUrl.hostname.endsWith(suffix)) return false;
+  const previewLabel = candidateUrl.hostname.slice(0, -suffix.length);
+  return /^[a-z0-9-]+$/i.test(previewLabel) && previewLabel.length > 0;
+}
+
+export function resolveAllowedOrigin(env: Env, origin: string | undefined): string {
+  const allowed = (env.ALLOWED_ORIGINS || 'http://localhost:3000')
+    .split(',')
+    .map((s) => s.trim().replace(/\/$/, ''))
+    .filter(Boolean);
+  const isProd = env.APP_ENV === 'production';
+
+  if (!origin) return allowed[0] || '';
+  const normalized = origin.trim().replace(/\/$/, '');
+  if (allowed.includes(normalized)) {
+    return origin;
+  }
+  if (allowed.some((entry) => matchesPagesPreviewSubdomain(normalized, entry))) {
+    return origin;
+  }
+  // Only allow AI Studio dev preview origins in non-production environments
+  if (
+    !isProd &&
+    (normalized.endsWith('.run.app') ||
+      normalized.startsWith('http://localhost:') ||
+      normalized.startsWith('http://127.0.0.1:'))
+  ) {
+    return origin;
+  }
+  return '';
+}
+
+const IPV4_LITERAL_RE = /^([0-9]{1,3}\.){3}[0-9]{1,3}$/;
+const IPV6_LITERAL_RE = /^[0-9a-fA-F:]+$/;
+
+export function isValidIpLiteral(value: string): boolean {
+  const candidate = value.trim();
+  if (!candidate || candidate.length > 45) return false;
+  if (IPV4_LITERAL_RE.test(candidate)) {
+    const octets = candidate.split('.');
+    return octets.every((o) => {
+      const n = Number(o);
+      return Number.isInteger(n) && n >= 0 && n <= 255;
+    });
+  }
+  if (candidate.includes(':') && IPV6_LITERAL_RE.test(candidate)) {
+    return true;
+  }
+  return false;
+}
+
+export function resolveClientIp(c: Context<{ Bindings: Env }>): string {
+  const cfIp = c.req.header('CF-Connecting-IP')?.trim();
+  const forwarded = c.req.header('X-Ethereal-Client-IP')?.trim();
+  const origin = c.req.header('Origin');
+  const originAllowed = origin ? Boolean(resolveAllowedOrigin(c.env, origin)) : false;
+
+  // Only trust X-Ethereal-Client-IP if it is a valid IP literal and either:
+  // - Origin (if present) is an allowed origin, and the request comes via Cloudflare or an allowed Origin
+  if (
+    forwarded &&
+    isValidIpLiteral(forwarded) &&
+    (origin ? originAllowed : Boolean(cfIp))
+  ) {
+    return forwarded;
+  }
+
+  if (cfIp) return cfIp;
+  const xff = c.req.header('X-Forwarded-For')?.split(',')[0]?.trim();
+  if (xff && isValidIpLiteral(xff)) return xff;
+  return 'local';
+}
+

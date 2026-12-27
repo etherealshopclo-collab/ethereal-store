@@ -30,6 +30,7 @@ import {
   normalizePhone,
   parseImageDimensions,
   randomHex,
+  resolveClientIp,
   sha256Hex,
 } from './utils.js';
 import { putPrivateObject } from './b2-s3.js';
@@ -40,11 +41,7 @@ const MIN_PROOF_DIMENSION_PX = 120;
 const MAX_PROOF_DIMENSION_PX = 8000;
 
 function getClientIp(c: Context<{ Bindings: Env }>): string {
-  const cfIp = c.req.header('CF-Connecting-IP')?.trim();
-  if (cfIp) return cfIp;
-  const xff = c.req.header('X-Forwarded-For')?.split(',')[0]?.trim();
-  if (xff) return xff;
-  return 'local';
+  return resolveClientIp(c);
 }
 
 async function isBlockedByAbuseList(

@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, ChevronDown } from 'lucide-react';
 import type { PageSection } from '@ethereal/shared';
-import { API_BASE, resolveAssetUrl, useStore } from '../context/StoreContext';
+import { resolveAssetUrl, storefrontFetch, useStore } from '../context/StoreContext';
 import { MediaImage, SafeBannerImage, optimizeCloudinaryDeliveryUrl } from './MediaImage';
 import { ProductCard } from './ProductCard';
 import { HeroKatanaSplit } from './HeroKatanaSplit';
@@ -417,7 +417,7 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
       e.preventDefault();
       if (!newsletterEmail.trim()) return;
       try {
-        const res = await fetch(`${API_BASE}/storefront/newsletter`, {
+        const res = await storefrontFetch('/storefront/newsletter', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email: newsletterEmail.trim() }),

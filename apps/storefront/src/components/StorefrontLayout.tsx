@@ -13,7 +13,7 @@ import {
   Youtube,
 } from 'lucide-react';
 import { sanitizeSafeHref } from '@ethereal/shared';
-import { API_BASE, useStore } from '../context/StoreContext';
+import { storefrontFetch, useStore } from '../context/StoreContext';
 import { AmbientOverlays } from './AmbientOverlays';
 import { optimizeCloudinaryDeliveryUrl } from '../utils/media';
 
@@ -107,7 +107,7 @@ export function StorefrontLayout({
     if (!newsletterEmail.trim()) return;
     setNewsletterStatus('Saving...');
     try {
-      const res = await fetch(`${API_BASE}/storefront/newsletter`, {
+      const res = await storefrontFetch('/storefront/newsletter', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: newsletterEmail.trim() }),

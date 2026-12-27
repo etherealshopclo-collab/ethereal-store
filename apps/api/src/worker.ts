@@ -14,12 +14,14 @@ import {
   uploadPaymentProofHandler,
   validateCouponHandler,
 } from './services/checkout.js';
-import { verifyDraftPreviewToken } from './services/utils.js';
+import { resolveAllowedOrigin, verifyDraftPreviewToken } from './services/utils.js';
 import { runRetentionEngine } from './services/retention.js';
 import { createEncryptedBackup } from './services/storage-backup.js';
 import { createAdminRoutes } from './routes/admin.js';
 
 import { SEED_MEDIA_SPECS } from './seed-assets.js';
+
+export { resolveAllowedOrigin };
 
 const BOOTSTRAP_EDGE_CACHE_QUERY = '?v=edge1';
 const BOOTSTRAP_CACHE_CONTROL = 'public, max-age=0, s-maxage=5, stale-while-revalidate=15';
@@ -83,45 +85,6 @@ function applyPerRequestCorsHeaders(headers: Headers, env: Env, origin: string |
   headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
 }
 
-function matchesPagesPreviewSubdomain(normalizedOrigin: string, allowedEntry: string): boolean {
-  let candidateUrl: URL;
-  let allowedUrl: URL;
-  try {
-    candidateUrl = new URL(normalizedOrigin);
-    allowedUrl = new URL(allowedEntry);
-  } catch {
-    return false;
-  }
-  if (candidateUrl.protocol !== 'https:' || allowedUrl.protocol !== 'https:') return false;
-  if (!allowedUrl.hostname.endsWith('.pages.dev')) return false;
-  const suffix = `.${allowedUrl.hostname}`;
-  if (!candidateUrl.hostname.endsWith(suffix)) return false;
-  const previewLabel = candidateUrl.hostname.slice(0, -suffix.length);
-  return /^[a-z0-9-]+$/i.test(previewLabel) && previewLabel.length > 0;
-}
-
-export function resolveAllowedOrigin(env: Env, origin: string | undefined): string {
-  const allowed = (env.ALLOWED_ORIGINS || 'http://localhost:3000')
-    .split(',')
-    .map((s) => s.trim().replace(/\/$/, ''))
-    .filter(Boolean);
-  const isProd = env.APP_ENV === 'production';
-
-  if (!origin) return allowed[0] || '';
-  const normalized = origin.trim().replace(/\/$/, '');
-  if (allowed.includes(normalized)) {
-    return origin;
-  }
-  if (allowed.some((entry) => matchesPagesPreviewSubdomain(normalized, entry))) {
-    return origin;
-  }
-  // Only allow AI Studio dev preview origins in non-production environments
-  if (!isProd && (normalized.endsWith('.run.app') || normalized.startsWith('http://localhost:') || normalized.startsWith('http://127.0.0.1:'))) {
-    return origin;
-  }
-  return '';
-}
-
 export function createApiApp() {
   const app = new Hono<{ Bindings: Env }>();
 
@@ -129,7 +92,15 @@ export function createApiApp() {
     const corsMiddleware = cors({
       origin: (origin) => resolveAllowedOrigin(c.env, origin),
       allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Idempotency-Key'],
+      allowHeaders: [
+        'Content-Type',
+        'Authorization',
+        'X-Requested-With',
+        'Idempotency-Key',
+        'Cache-Control',
+        'Pragma',
+        'If-None-Match',
+      ],
       credentials: true,
     });
     return corsMiddleware(c, next);

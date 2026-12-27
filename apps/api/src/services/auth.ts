@@ -11,6 +11,7 @@ import {
   pbkdf2Hash,
   randomHex,
   recordAuditLog,
+  resolveClientIp,
   sha256Hex,
   verifyPbkdf2,
   verifyTotp,
@@ -231,7 +232,7 @@ export async function getAuthStatusHandler(c: Context<{ Bindings: Env }>) {
 }
 
 export async function bootstrapOwnerHandler(c: Context<{ Bindings: Env }>) {
-  const ip = c.req.header('CF-Connecting-IP') || 'local';
+  const ip = resolveClientIp(c);
   if (!(await checkPersistentRateLimit(c.env.DB, `bootstrap:${ip}`, 10, 900))) {
     return c.json({ error: 'Too many setup attempts. Please wait a minute.' }, 429);
   }
@@ -301,7 +302,7 @@ export async function bootstrapOwnerHandler(c: Context<{ Bindings: Env }>) {
 }
 
 export async function loginAdminHandler(c: Context<{ Bindings: Env }>) {
-  const ip = c.req.header('CF-Connecting-IP') || 'local';
+  const ip = resolveClientIp(c);
   if (!(await checkPersistentRateLimit(c.env.DB, `login:ip:${ip}`, 10, 900))) {
     return c.json({ error: 'Too many login attempts. Try again shortly.' }, 429);
   }
@@ -411,7 +412,7 @@ export async function logoutAdminHandler(c: Context<{ Bindings: Env }>) {
 export async function reauthAdminHandler(c: Context<{ Bindings: Env }>) {
   const auth = await requireAdmin(c);
   if (auth instanceof Response) return auth;
-  const ip = c.req.header('CF-Connecting-IP') || 'local';
+  const ip = resolveClientIp(c);
   if (!(await checkPersistentRateLimit(c.env.DB, `reauth:${auth.user.id}:${ip}`, 10, 900))) {
     return c.json({ error: 'Too many verification attempts. Please wait 15 minutes.' }, 429);
   }
@@ -462,7 +463,7 @@ export async function setup2faHandler(c: Context<{ Bindings: Env }>) {
 export async function enable2faHandler(c: Context<{ Bindings: Env }>) {
   const auth = await requireAdmin(c, { ownerOnly: true });
   if (auth instanceof Response) return auth;
-  const ip = c.req.header('CF-Connecting-IP') || 'local';
+  const ip = resolveClientIp(c);
   if (!(await checkPersistentRateLimit(c.env.DB, `2fa_enable:${auth.user.id}:${ip}`, 10, 900))) {
     return c.json({ error: 'Too many 2FA verification attempts. Please wait 15 minutes.' }, 429);
   }

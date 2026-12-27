@@ -5,7 +5,7 @@ import {
   validatePakistaniPhone,
   type TrackedOrderRecord,
 } from '@ethereal/shared';
-import { API_BASE, useStore } from '../context/StoreContext';
+import { storefrontFetch, useStore } from '../context/StoreContext';
 
 const NETWORK_ERROR_MESSAGE =
   'Unable to reach the store server right now. Please check your internet connection and try again.';
@@ -59,7 +59,7 @@ export function OrderTrackingPage() {
     }
     setLoading(true);
     try {
-      const res = await fetch(`${API_BASE}/storefront/orders/track`, {
+      const res = await storefrontFetch('/storefront/orders/track', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -94,7 +94,7 @@ export function OrderTrackingPage() {
     setCancelling(true);
     setError(null);
     try {
-      const res = await fetch(`${API_BASE}/storefront/orders/cancel`, {
+      const res = await storefrontFetch('/storefront/orders/cancel', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

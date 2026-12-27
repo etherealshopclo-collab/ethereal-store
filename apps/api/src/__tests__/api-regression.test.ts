@@ -2134,4 +2134,86 @@ describe('ETHEREAL Platform Regression Suite', () => {
     expect(settingsAfter.orderLimits.maxQtyPerVariant).toBe(4);
     expect(settingsAfter.orderLimits.maxTotalUnitsPerOrder).toBe(7);
   });
+
+  it('permits Cache-Control, Pragma, and If-None-Match on CORS OPTIONS preflight for storefront origin', async () => {
+    const prodEnv: Env = {
+      ...env,
+      APP_ENV: 'production',
+      ALLOWED_ORIGINS: 'https://ethereal-store.pages.dev,https://ethereal-admin.pages.dev',
+    };
+    const res = await req(
+      '/api/storefront/bootstrap',
+      {
+        method: 'OPTIONS',
+        headers: {
+          Origin: 'https://ethereal-store.pages.dev',
+          'Access-Control-Request-Method': 'GET',
+          'Access-Control-Request-Headers': 'cache-control, pragma, if-none-match',
+        },
+      },
+      prodEnv
+    );
+    expect(res.status).toBe(204);
+    expect(res.headers.get('access-control-allow-origin')).toBe('https://ethereal-store.pages.dev');
+    const allowedHeaders = (res.headers.get('access-control-allow-headers') || '').toLowerCase();
+    expect(allowedHeaders).toContain('cache-control');
+    expect(allowedHeaders).toContain('pragma');
+    expect(allowedHeaders).toContain('if-none-match');
+  });
+
+  it('uses separate rate-limit buckets via valid X-Ethereal-Client-IP and ignores invalid/disallowed values', async () => {
+    const prodEnv: Env = {
+      ...env,
+      APP_ENV: 'production',
+      ALLOWED_ORIGINS: 'https://ethereal-store.pages.dev,https://ethereal-admin.pages.dev',
+    };
+    const { isValidIpLiteral, resolveClientIp } = await import('../services/utils.js');
+    expect(isValidIpLiteral('203.0.113.10')).toBe(true);
+    expect(isValidIpLiteral('2001:db8::1')).toBe(true);
+    expect(isValidIpLiteral('999.0.0.1')).toBe(false);
+    expect(isValidIpLiteral('not-an-ip')).toBe(false);
+
+    const makeCtx = (headers: Record<string, string>) =>
+      ({
+        env: prodEnv,
+        req: { header: (name: string) => headers[name] ?? headers[name.toLowerCase()] },
+      }) as unknown as Parameters<typeof resolveClientIp>[0];
+
+    expect(
+      resolveClientIp(
+        makeCtx({
+          'CF-Connecting-IP': '10.0.0.1',
+          'X-Ethereal-Client-IP': '203.0.113.55',
+          Origin: 'https://ethereal-store.pages.dev',
+        })
+      )
+    ).toBe('203.0.113.55');
+
+    expect(
+      resolveClientIp(
+        makeCtx({
+          'CF-Connecting-IP': '10.0.0.1',
+          'X-Ethereal-Client-IP': '203.0.113.55',
+          Origin: 'https://evil.example',
+        })
+      )
+    ).toBe('10.0.0.1');
+
+    expect(
+      resolveClientIp(
+        makeCtx({
+          'CF-Connecting-IP': '10.0.0.1',
+          'X-Ethereal-Client-IP': 'not-an-ip',
+        })
+      )
+    ).toBe('10.0.0.1');
+
+    expect(
+      resolveClientIp(
+        makeCtx({
+          'CF-Connecting-IP': '198.51.100.7',
+        })
+      )
+    ).toBe('198.51.100.7');
+  });
 });

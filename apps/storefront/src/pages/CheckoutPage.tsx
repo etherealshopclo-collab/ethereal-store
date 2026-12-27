@@ -17,7 +17,7 @@ import {
   type OrderRecord,
   type PaymentMethodType,
 } from '@ethereal/shared';
-import { API_BASE, useStore } from '../context/StoreContext';
+import { storefrontFetch, useStore } from '../context/StoreContext';
 import { MediaImage } from '../components/MediaImage';
 
 interface TurnstileApi {
@@ -279,7 +279,7 @@ export function CheckoutPage() {
     if (!code) return;
     setCouponFeedback('Checking coupon...');
     try {
-      const res = await fetch(`${API_BASE}/storefront/coupons/validate`, {
+      const res = await storefrontFetch('/storefront/coupons/validate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code, subtotalPaisa: cartSubtotalPaisa }),
@@ -315,7 +315,7 @@ export function CheckoutPage() {
     try {
       const formData = new FormData();
       formData.append('file', file);
-      const res = await fetch(`${API_BASE}/storefront/payment-proof`, {
+      const res = await storefrontFetch('/storefront/payment-proof', {
         method: 'POST',
         body: formData,
       });
@@ -409,7 +409,7 @@ export function CheckoutPage() {
     setFieldErrors({});
     setSubmitting(true);
     try {
-      const res = await fetch(`${API_BASE}/storefront/checkout`, {
+      const res = await storefrontFetch('/storefront/checkout', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

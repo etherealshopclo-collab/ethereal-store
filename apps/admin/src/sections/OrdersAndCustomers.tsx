@@ -6,7 +6,7 @@ import {
   type OrderFulfilmentStatus,
   type OrderRecord,
 } from '@ethereal/shared';
-import { adminFetch, API_BASE, getMemorySessionToken, type AdminUser } from '../api';
+import { adminFetch, adminRawFetch, type AdminUser } from '../api';
 import { InvoiceModal } from '../components/InvoiceModal';
 import { ConfirmModal } from '../components/ConfirmModal';
 
@@ -134,11 +134,7 @@ export function OrdersAndCustomers({
       setCorrectionDeliveryPkr(String(Math.round(selectedOrder.deliveryPaisa / 100)));
       setCancelReason('');
       if (selectedOrder.paymentProofMediaId) {
-        const tok = getMemorySessionToken();
-        fetch(`${API_BASE}/admin/media/proof/${selectedOrder.paymentProofMediaId}`, {
-          credentials: 'include',
-          headers: tok ? { Authorization: `Bearer ${tok}` } : {},
-        })
+        adminRawFetch(`/admin/media/proof/${selectedOrder.paymentProofMediaId}`)
           .then(async (r) => {
             if (!r.ok) {
               const txt = await r.text().catch(() => '');

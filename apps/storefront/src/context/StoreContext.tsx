@@ -24,6 +24,14 @@ import {
   type SiteBundle,
 } from '@ethereal/shared';
 import { HERO_LOGO_PRELOAD_KEY, optimizeCloudinaryDeliveryUrl } from '../utils/media';
+import {
+  API_BASE,
+  FALLBACK_ABSOLUTE_API_BASE,
+  getActiveStorefrontApiBase,
+  resolveAssetUrl,
+  storefrontFetch,
+  subscribeStorefrontFallback,
+} from '../utils/apiClient';
 
 export interface StoredCartItem {
   productId: string;
@@ -101,21 +109,6 @@ const CART_STORAGE_KEY = 'ethereal_cart_v1';
 const STORE_CACHE_KEY = 'ethereal_storefront_cache_v1';
 const BOOTSTRAP_TIMEOUT_MS = 12000;
 const BOOTSTRAP_RETRY_DELAYS_MS = [600, 1500] as const;
-
-const RAW_VITE_API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '')
-  .trim()
-  .replace(/\/$/, '');
-
-const IS_PAGES_PROD =
-  typeof window !== 'undefined' &&
-  !import.meta.env.DEV &&
-  window.location.hostname.endsWith('.pages.dev');
-
-const API_BASE = IS_PAGES_PROD ? '/api' : (RAW_VITE_API_BASE || '/api');
-
-const FALLBACK_ABSOLUTE_API_BASE = /^https?:\/\//i.test(RAW_VITE_API_BASE)
-  ? RAW_VITE_API_BASE
-  : '';
 
 interface StoreCachePayload {
   bundle: SiteBundle;
@@ -265,16 +258,6 @@ function syncHeroLogoPreload(url: string): void {
   document.head.appendChild(link);
 }
 
-export function resolveAssetUrl(url: string | null | undefined): string {
-  if (!url) return '';
-  const effectiveBase = API_BASE.startsWith('http') ? API_BASE : '';
-  if (url.startsWith('/api/') && effectiveBase) {
-    const apiRoot = effectiveBase.replace(/\/api$/, '');
-    return `${apiRoot}${url}`;
-  }
-  return url;
-}
-
 const StoreContext = createContext<StoreContextValue | null>(null);
 
 export function StoreProvider({ children }: { children: ReactNode }) {
@@ -296,7 +279,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
   const [loading, setLoading] = useState(!initialCache);
   const [error, setError] = useState<string | null>(null);
+  const [apiFallbackTick, setApiFallbackTick] = useState(0);
   const hasCacheRef = useRef(Boolean(initialCache));
+
+  useEffect(() => {
+    return subscribeStorefrontFallback(() => {
+      setApiFallbackTick((n) => n + 1);
+    });
+  }, []);
 
   const [cart, setCart] = useState<StoredCartItem[]>(() => {
     try {
@@ -334,12 +324,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       ? `?preview=draft${previewToken ? `&previewToken=${encodeURIComponent(previewToken)}` : ''}`
       : '';
 
-    const fetchOnce = async (base: string): Promise<Response> => {
+    const fetchBootstrap = async (): Promise<Response> => {
       const controller = new AbortController();
       const timeoutId = window.setTimeout(() => controller.abort(), BOOTSTRAP_TIMEOUT_MS);
       try {
-        return await fetch(`${base}/storefront/bootstrap${qs}`, {
-          cache: 'no-cache',
+        return await storefrontFetch(`/storefront/bootstrap${qs}`, {
           signal: controller.signal,
         });
       } finally {
@@ -350,10 +339,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     let lastErr: unknown = null;
     for (let attempt = 0; attempt <= BOOTSTRAP_RETRY_DELAYS_MS.length; attempt++) {
       try {
-        let res = await fetchOnce(API_BASE);
-        // Fallback if same-origin /api proxy returns 404 and an absolute VITE_API_BASE_URL is configured
-        if (res.status === 404 && API_BASE === '/api' && FALLBACK_ABSOLUTE_API_BASE) {
-          res = await fetchOnce(FALLBACK_ABSOLUTE_API_BASE);
+        const res = await fetchBootstrap();
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (contentType.includes('text/html')) {
+          throw new Error('Store API returned HTML instead of JSON.');
         }
         if (res.status >= 500) {
           throw new Error(`HTTP ${res.status}`);
@@ -555,7 +544,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (mobile && asset.mobileUrl) return resolveAssetUrl(asset.mobileUrl);
       return resolveAssetUrl(asset.url);
     },
-    [bundle.mediaMap]
+    [bundle.mediaMap, apiFallbackTick]
   );
 
   const cartCount = useMemo(() => cart.reduce((sum, i) => sum + i.quantity, 0), [cart]);
@@ -597,4 +586,10 @@ export function useStore() {
   return ctx;
 }
 
-export { API_BASE };
+export {
+  API_BASE,
+  FALLBACK_ABSOLUTE_API_BASE,
+  getActiveStorefrontApiBase,
+  resolveAssetUrl,
+  storefrontFetch,
+};

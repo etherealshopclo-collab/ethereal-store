@@ -131,6 +131,11 @@ export async function handleAdminApiProxy(context: PagesFunctionContext): Promis
     }
   }
 
+  const clientIp = request.headers.get('cf-connecting-ip')?.trim();
+  if (clientIp) {
+    upstreamHeaders.set('x-ethereal-client-ip', clientIp);
+  }
+
   const method = request.method.toUpperCase();
   const hasBody = method !== 'GET' && method !== 'HEAD';
 
