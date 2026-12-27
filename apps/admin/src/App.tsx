@@ -437,7 +437,7 @@ export function App() {
 
           <main className="p-4 sm:p-7 max-w-[1440px] w-full mx-auto">
             {activeTab === 'dashboard' && (
-              <DashboardAndAnalytics onNavigate={navigateToTab} />
+              <DashboardAndAnalytics user={user} onNavigate={navigateToTab} />
             )}
             {(activeTab === 'products' || activeTab === 'categories' || activeTab === 'inventory') && (
               <ProductsAndCatalog mode={activeTab} user={user} />

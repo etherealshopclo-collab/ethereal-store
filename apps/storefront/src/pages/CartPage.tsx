@@ -37,8 +37,10 @@ export function CartPage() {
   const deliveryPaisa = cart.length > 0 ? selectedZone?.ratePaisa ?? 25000 : 0;
   const totalPaisa = cartSubtotalPaisa + deliveryPaisa;
 
-  const bannerDesktop = resolveMediaUrl(cartPage.bannerMediaId, false);
-  const bannerMobile = resolveMediaUrl(cartPage.bannerMobileMediaId || cartPage.bannerMediaId, true);
+  const rawDesktop = resolveMediaUrl(cartPage.bannerMediaId, false);
+  const rawMobile = resolveMediaUrl(cartPage.bannerMobileMediaId, true);
+  const bannerDesktop = rawDesktop || rawMobile;
+  const bannerMobile = rawMobile || rawDesktop;
 
   return (
     <div className="relative z-10">

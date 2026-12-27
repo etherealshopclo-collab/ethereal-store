@@ -22,7 +22,7 @@ import { createAdminRoutes } from './routes/admin.js';
 import { SEED_MEDIA_SPECS } from './seed-assets.js';
 
 const BOOTSTRAP_EDGE_CACHE_QUERY = '?v=edge1';
-const BOOTSTRAP_CACHE_CONTROL = 'public, max-age=30, s-maxage=60, stale-while-revalidate=300';
+const BOOTSTRAP_CACHE_CONTROL = 'public, max-age=0, s-maxage=5, stale-while-revalidate=15';
 
 function getSafeEdgeCache(): Cache | undefined {
   try {

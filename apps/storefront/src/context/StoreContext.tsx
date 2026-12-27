@@ -339,6 +339,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const timeoutId = window.setTimeout(() => controller.abort(), BOOTSTRAP_TIMEOUT_MS);
       try {
         return await fetch(`${base}/storefront/bootstrap${qs}`, {
+          cache: 'no-cache',
           signal: controller.signal,
         });
       } finally {

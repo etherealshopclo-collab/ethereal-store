@@ -603,7 +603,7 @@ export function VisualBuilderAndDesign({
                   type="button"
                   onClick={() =>
                     setMediaTarget({
-                      label: 'Desktop Logo Image',
+                      label: 'Main Logo Image (Desktop & Mobile)',
                       selectedId: draft.header.desktopLogoMediaId,
                       onSelect: (id) =>
                         mutateDraft((p) => ({ ...p, header: { ...p.header, desktopLogoMediaId: id } })),
@@ -611,7 +611,7 @@ export function VisualBuilderAndDesign({
                   }
                   className="w-full text-left cursor-pointer hover:text-white"
                 >
-                  <span className="block text-[10px] text-[#A1A1AA]">Desktop Logo</span>
+                  <span className="block text-[10px] text-[#A1A1AA]">Main Image (Desktop &amp; Mobile)</span>
                   <span className="text-[11px] text-white truncate block">
                     {draft.header.desktopLogoMediaId || 'Wordmark Text'}
                   </span>
@@ -634,7 +634,7 @@ export function VisualBuilderAndDesign({
                   type="button"
                   onClick={() =>
                     setMediaTarget({
-                      label: 'Mobile Logo Image',
+                      label: 'Mobile Override (Optional — leave blank to auto-use Main Image)',
                       selectedId: draft.header.mobileLogoMediaId,
                       onSelect: (id) =>
                         mutateDraft((p) => ({ ...p, header: { ...p.header, mobileLogoMediaId: id } })),
@@ -642,9 +642,9 @@ export function VisualBuilderAndDesign({
                   }
                   className="w-full text-left cursor-pointer hover:text-white"
                 >
-                  <span className="block text-[10px] text-[#A1A1AA]">Mobile Logo</span>
+                  <span className="block text-[10px] text-[#A1A1AA]">Mobile Override (Optional)</span>
                   <span className="text-[11px] text-white truncate block">
-                    {draft.header.mobileLogoMediaId || 'Wordmark Text'}
+                    {draft.header.mobileLogoMediaId || 'Auto-use Main Image'}
                   </span>
                 </button>
                 {draft.header.mobileLogoMediaId && (
@@ -1188,21 +1188,21 @@ export function VisualBuilderAndDesign({
                         type="button"
                         onClick={() =>
                           setMediaTarget({
-                            label: `${page.title} Desktop Banner`,
+                            label: `${page.title} Main Image (Desktop & Mobile)`,
                             selectedId: page.bannerMediaId,
                             onSelect: (id) => updatePage(page.id, (p) => ({ ...p, bannerMediaId: id })),
                           })
                         }
                         className="flex-1 min-w-0 px-2 py-1.5 border border-[#3F3F46] text-[#D4D4D8] hover:border-white text-left truncate cursor-pointer"
                       >
-                        Desktop: {page.bannerMediaId || 'None'}
+                        Main Image: {page.bannerMediaId || 'None'}
                       </button>
                       {page.bannerMediaId && (
                         <button
                           type="button"
                           onClick={() => updatePage(page.id, (p) => ({ ...p, bannerMediaId: null }))}
                           className="px-2 py-1.5 border border-[#27272A] text-[#FCA5A5] hover:border-[#EF4444] cursor-pointer"
-                          title="Clear desktop banner"
+                          title="Clear main banner image"
                         >
                           ×
                         </button>
@@ -1213,14 +1213,14 @@ export function VisualBuilderAndDesign({
                         type="button"
                         onClick={() =>
                           setMediaTarget({
-                            label: `${page.title} Mobile Banner`,
+                            label: `${page.title} Mobile Override (Optional — leave blank to auto-use Main Image)`,
                             selectedId: page.bannerMobileMediaId,
                             onSelect: (id) => updatePage(page.id, (p) => ({ ...p, bannerMobileMediaId: id })),
                           })
                         }
                         className="flex-1 min-w-0 px-2 py-1.5 border border-[#3F3F46] text-[#D4D4D8] hover:border-white text-left truncate cursor-pointer"
                       >
-                        Mobile: {page.bannerMobileMediaId || 'Desktop fallback'}
+                        Mobile Override: {page.bannerMobileMediaId || 'Auto-use Main Image'}
                       </button>
                       {page.bannerMobileMediaId && (
                         <button
@@ -2067,7 +2067,7 @@ export function VisualBuilderAndDesign({
                           className="flex-1 min-w-0 px-2 py-1.5 border border-[#3F3F46] text-[#D4D4D8] hover:border-white text-left truncate cursor-pointer inline-flex items-center gap-1"
                         >
                           <Upload className="w-3 h-3 shrink-0" />
-                          <span className="truncate">{activeSection.backgroundMediaId || 'Desktop BG'}</span>
+                          <span className="truncate">{activeSection.backgroundMediaId || 'Main Image (Desktop & Mobile)'}</span>
                         </button>
                         {activeSection.backgroundMediaId && (
                           <button
@@ -2079,7 +2079,7 @@ export function VisualBuilderAndDesign({
                               }))
                             }
                             className="px-2 py-1.5 border border-[#27272A] text-[#FCA5A5] hover:border-[#EF4444] cursor-pointer"
-                            title="Clear desktop background"
+                            title="Clear main background image"
                           >
                             ×
                           </button>
@@ -2090,7 +2090,7 @@ export function VisualBuilderAndDesign({
                           type="button"
                           onClick={() =>
                             setMediaTarget({
-                              label: 'Mobile Section Background',
+                              label: 'Mobile Override (Optional — leave blank to auto-use Main Image)',
                               selectedId: activeSection.backgroundMobileMediaId,
                               onSelect: (id) =>
                                 updateSection(activePage.id, activeSection.id, (s) => ({
@@ -2102,7 +2102,7 @@ export function VisualBuilderAndDesign({
                           className="flex-1 min-w-0 px-2 py-1.5 border border-[#3F3F46] text-[#D4D4D8] hover:border-white text-left truncate cursor-pointer inline-flex items-center gap-1"
                         >
                           <Upload className="w-3 h-3 shrink-0" />
-                          <span className="truncate">{activeSection.backgroundMobileMediaId || 'Mobile BG'}</span>
+                          <span className="truncate">{activeSection.backgroundMobileMediaId || 'Mobile Override (Optional)'}</span>
                         </button>
                         {activeSection.backgroundMobileMediaId && (
                           <button
@@ -2430,7 +2430,10 @@ export function VisualBuilderAndDesign({
                       {/* Reveal Background Image (Desktop & Mobile) */}
                       <div className="space-y-2 pt-2 border-t border-[#27272A]">
                         <p className="text-[10px] uppercase tracking-wider text-[#A1A1AA]">
-                          Revealed Background Image (Desktop &amp; Mobile Override)
+                          Revealed Background Image (Main Image &amp; Optional Mobile Override)
+                        </p>
+                        <p className="text-[10px] text-[#71717A]">
+                          Leave Mobile Override blank to automatically use the Main Image on both Laptop &amp; Mobile.
                         </p>
                         <div className="grid grid-cols-2 gap-2">
                           <div className="flex items-center gap-1">
@@ -2438,7 +2441,7 @@ export function VisualBuilderAndDesign({
                               type="button"
                               onClick={() =>
                                 setMediaTarget({
-                                  label: 'Revealed Background Image (Desktop)',
+                                  label: 'Main Image (Desktop & Mobile)',
                                   selectedId: activeSection.backgroundMediaId,
                                   onSelect: (id) =>
                                     updateSection(activePage.id, activeSection.id, (s) => ({
@@ -2457,7 +2460,7 @@ export function VisualBuilderAndDesign({
                             >
                               <Upload className="w-3 h-3 shrink-0" />
                               <span className="truncate">
-                                {activeSection.revealBackgroundImageUrl ? 'Desktop BG ✓' : 'Desktop BG'}
+                                {activeSection.revealBackgroundImageUrl ? 'Main Image ✓' : 'Main Image (Desktop & Mobile)'}
                               </span>
                             </button>
                             {(activeSection.revealBackgroundImageUrl || activeSection.backgroundMediaId) && (
@@ -2471,7 +2474,7 @@ export function VisualBuilderAndDesign({
                                   }))
                                 }
                                 className="h-8 px-1.5 border border-[#27272A] text-[10px] text-[#FCA5A5] hover:border-[#EF4444] cursor-pointer"
-                                title="Clear desktop revealed background"
+                                title="Clear main revealed background"
                               >
                                 ×
                               </button>
@@ -2482,7 +2485,7 @@ export function VisualBuilderAndDesign({
                               type="button"
                               onClick={() =>
                                 setMediaTarget({
-                                  label: 'Revealed Background Image (Mobile Override)',
+                                  label: 'Mobile Override (Optional — leave blank to auto-use Main Image)',
                                   selectedId: activeSection.backgroundMobileMediaId,
                                   onSelect: (id) =>
                                     updateSection(activePage.id, activeSection.id, (s) => ({
@@ -2503,7 +2506,7 @@ export function VisualBuilderAndDesign({
                               <span className="truncate">
                                 {activeSection.revealBackgroundMobileImageUrl
                                   ? 'Mobile Override ✓'
-                                  : 'Mobile Override'}
+                                  : 'Mobile Override (Optional)'}
                               </span>
                             </button>
                             {(activeSection.revealBackgroundMobileImageUrl || activeSection.backgroundMobileMediaId) && (
@@ -3210,6 +3213,7 @@ export function VisualBuilderAndDesign({
 
           <div className="p-4 bg-[#050505] flex justify-center">
             <iframe
+              key={`${activePage?.slug || '/'}-${previewKey}`}
               title="ETHEREAL Draft Storefront Preview"
               src={previewUrl}
               className="border border-[#27272A] bg-[#050505] transition-all"

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Calculator, RefreshCw } from 'lucide-react';
 import { formatPKR, type StorageReport } from '@ethereal/shared';
-import { adminFetch } from '../api';
+import { adminFetch, type AdminUser } from '../api';
+import { ConfirmModal } from '../components/ConfirmModal';
 
 interface DashboardData {
   kpis: {
@@ -47,16 +48,22 @@ interface DashboardData {
 }
 
 export function DashboardAndAnalytics({
+  user,
   onNavigate,
 }: {
+  user?: AdminUser;
   onNavigate: (tab: string) => void;
 }) {
+  const isOwner = !user || user.role === 'Owner';
   const [subTab, setSubTab] = useState<'overview' | 'analytics'>('overview');
   const [data, setData] = useState<DashboardData | null>(null);
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [confirmRecalcOpen, setConfirmRecalcOpen] = useState(false);
+  const [recalculating, setRecalculating] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -77,6 +84,28 @@ export function DashboardAndAnalytics({
   useEffect(() => {
     void load();
   }, [load]);
+
+  const handleRecalculate = async () => {
+    setRecalculating(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await adminFetch<{ ok: boolean; daysRebuilt: number; productsRebuilt: number }>(
+        '/admin/dashboard/recalculate',
+        { method: 'POST' }
+      );
+      setConfirmRecalcOpen(false);
+      setFeedback(
+        `Analytics recalculated cleanly (${res.daysRebuilt} ${res.daysRebuilt === 1 ? 'day' : 'days'}, ${res.productsRebuilt} ${res.productsRebuilt === 1 ? 'product' : 'products'}). No orders were deleted.`
+      );
+      await load();
+    } catch (err) {
+      setConfirmRecalcOpen(false);
+      setError(err instanceof Error ? err.message : 'Unable to recalculate analytics.');
+    } finally {
+      setRecalculating(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -131,6 +160,17 @@ export function DashboardAndAnalytics({
             <RefreshCw className="w-3.5 h-3.5" />
             <span>Refresh</span>
           </button>
+          {isOwner && (
+            <button
+              type="button"
+              disabled={recalculating}
+              onClick={() => setConfirmRecalcOpen(true)}
+              className="h-9 px-3 border border-[#EAB308]/60 bg-[#EAB308]/10 text-xs text-[#FDE047] inline-flex items-center gap-1.5 hover:border-[#EAB308] hover:text-white disabled:opacity-50 cursor-pointer"
+            >
+              <Calculator className="w-3.5 h-3.5" />
+              <span>Recalculate Analytics</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -159,6 +199,10 @@ export function DashboardAndAnalytics({
           Analytics
         </button>
       </div>
+
+      {feedback && (
+        <div className="border border-[#22C55E]/60 bg-[#22C55E]/10 p-4 text-xs text-[#86EFAC]">{feedback}</div>
+      )}
 
       {error && (
         <div className="border border-[#EF4444]/60 bg-[#EF4444]/10 p-4 text-xs text-[#FCA5A5]">{error}</div>
@@ -402,6 +446,20 @@ export function DashboardAndAnalytics({
       )}
 
       {loading && !data && <p className="text-xs text-[#A1A1AA]">Loading studio metrics...</p>}
+
+      <ConfirmModal
+        open={confirmRecalcOpen}
+        title="Recalculate Dashboard Analytics?"
+        description={
+          'This re-syncs Orders Revenue, Verified Receipts, Estimated Cost/Profit, Units Sold, and Bestsellers from your current non-cancelled orders.\n\nNo orders or customer records will be deleted. Cancelled orders remain counted only under Cancelled.'
+        }
+        confirmLabel="Recalculate Now"
+        cancelLabel="Cancel"
+        tone="warning"
+        busy={recalculating}
+        onCancel={() => setConfirmRecalcOpen(false)}
+        onConfirm={() => void handleRecalculate()}
+      />
     </div>
   );
 }

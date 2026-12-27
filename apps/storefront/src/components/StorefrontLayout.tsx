@@ -38,19 +38,21 @@ export function StorefrontLayout({
   const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
 
   const faviconUrl = resolveMediaUrl(bundle.header.faviconMediaId, false);
-  const customDesktopLogo =
+  const rawDesktopLogo =
     bundle.header.desktopLogoMediaId && bundle.header.desktopLogoMediaId !== 'media-logo-star'
       ? resolveMediaUrl(bundle.header.desktopLogoMediaId, false)
       : null;
-  const customMobileLogo =
+  const rawMobileLogo =
     bundle.header.mobileLogoMediaId && bundle.header.mobileLogoMediaId !== 'media-logo-star'
       ? resolveMediaUrl(bundle.header.mobileLogoMediaId, true)
-      : customDesktopLogo;
-  const desktopLogoSrc = customDesktopLogo
-    ? optimizeCloudinaryDeliveryUrl(customDesktopLogo, 400)
+      : null;
+  const effectiveDesktopLogo = rawDesktopLogo || rawMobileLogo;
+  const effectiveMobileLogo = rawMobileLogo || rawDesktopLogo;
+  const desktopLogoSrc = effectiveDesktopLogo
+    ? optimizeCloudinaryDeliveryUrl(effectiveDesktopLogo, 400)
     : null;
-  const mobileLogoSrc = customMobileLogo || customDesktopLogo
-    ? optimizeCloudinaryDeliveryUrl(customMobileLogo || customDesktopLogo || '', 400)
+  const mobileLogoSrc = effectiveMobileLogo
+    ? optimizeCloudinaryDeliveryUrl(effectiveMobileLogo, 400)
     : null;
   const showDesktopLogo = Boolean(desktopLogoSrc && failedDesktopLogoSrc !== desktopLogoSrc);
   const showMobileLogo = Boolean(mobileLogoSrc && failedMobileLogoSrc !== mobileLogoSrc);

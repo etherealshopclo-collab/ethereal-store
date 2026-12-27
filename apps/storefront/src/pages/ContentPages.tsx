@@ -17,8 +17,10 @@ function PageBanner({
   bannerMobileMediaId?: string | null;
 }) {
   const { bundle, resolveMediaUrl } = useStore();
-  const desktopBanner = resolveMediaUrl(bannerMediaId, false);
-  const mobileBanner = resolveMediaUrl(bannerMobileMediaId || bannerMediaId, true);
+  const rawDesktop = resolveMediaUrl(bannerMediaId, false);
+  const rawMobile = resolveMediaUrl(bannerMobileMediaId, true);
+  const desktopBanner = rawDesktop || rawMobile;
+  const mobileBanner = rawMobile || rawDesktop;
   return (
     <section className="relative overflow-hidden border-b border-[#27272A] min-h-[180px] flex items-center">
       {(desktopBanner || mobileBanner) && (

@@ -10,8 +10,10 @@ import {
   type SiteBundle,
 } from '@ethereal/shared';
 import type { Env } from '../types.js';
+import { recordAuditLog } from './utils.js';
 
-const NTFY_TIMEOUT_MS = 5000;
+const NTFY_TIMEOUT_MS = 7000;
+const NTFY_RETRY_BACKOFFS_MS = [500, 1200] as const;
 const TOPIC_PATTERN = /^[A-Za-z0-9_-]{3,128}$/;
 
 export interface NtfyDispatchResult {
@@ -27,8 +29,33 @@ export interface NtfyAdminMeta {
   hasEnvServerUrl: boolean;
 }
 
-function sanitizeHeaderValue(value: string): string {
-  return value.replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim();
+export function sanitizeHeaderValue(value: string): string {
+  return value
+    .replace(/[\u2014\u2013\u2212]/g, '-')
+    .replace(/[\u00A0\u202F]/g, ' ')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/[^\x20-\x7E]/g, '')
+    .replace(/ {2,}/g, ' ')
+    .trim();
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || status >= 500;
+}
+
+function isRetryableNetworkError(err: unknown): boolean {
+  if (err instanceof TypeError) return true;
+  if (err instanceof Error && err.name === 'AbortError') return true;
+  if (err && typeof err === 'object' && 'name' in err && (err as { name?: string }).name === 'AbortError') {
+    return true;
+  }
+  return false;
+}
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function isLoopbackHostname(hostname: string): boolean {
@@ -244,74 +271,92 @@ export async function sendNtfyMessage(
     overrideSettings?: Partial<NtfySettings>;
   }
 ): Promise<NtfyDispatchResult> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), NTFY_TIMEOUT_MS);
+  const isProd = env.APP_ENV === 'production';
+  const stored = await readStoredNtfySettings(env);
+  const effective = normalizeNtfySettings(
+    payload.overrideSettings ? { ...stored, ...payload.overrideSettings } : stored
+  );
 
-  try {
-    const isProd = env.APP_ENV === 'production';
-    const stored = await readStoredNtfySettings(env);
-    const effective = normalizeNtfySettings(
-      payload.overrideSettings ? { ...stored, ...payload.overrideSettings } : stored
-    );
+  const rawServer = (env.NTFY_SERVER_URL || '').trim() || effective.serverUrl || DEFAULT_NTFY_SETTINGS.serverUrl;
+  const rawTopic = (env.NTFY_TOPIC || '').trim() || effective.topic;
+  const token = (env.NTFY_TOKEN || '').trim() || null;
+  const rawClick = effective.adminOrdersUrl || (env.ADMIN_APP_URL || '').trim();
 
-    const rawServer = (env.NTFY_SERVER_URL || '').trim() || effective.serverUrl || DEFAULT_NTFY_SETTINGS.serverUrl;
-    const rawTopic = (env.NTFY_TOPIC || '').trim() || effective.topic;
-    const token = (env.NTFY_TOKEN || '').trim() || null;
-    const rawClick = effective.adminOrdersUrl || (env.ADMIN_APP_URL || '').trim();
-
-    const serverUrl = validateNtfyServerUrl(rawServer, isProd);
-    if (!serverUrl) {
-      return { ok: false, error: isProd ? 'Invalid ntfy server URL (must be a public https:// URL).' : 'Invalid ntfy server URL.' };
-    }
-
-    const topic = validateNtfyTopic(rawTopic);
-    if (!topic) {
-      return { ok: false, error: 'Invalid or missing ntfy topic (use 3-128 letters, numbers, hyphens, or underscores).' };
-    }
-
-    const clickUrl = validateNtfyClickUrl(rawClick, !isProd);
-    const headers: Record<string, string> = {
-      Title: sanitizeHeaderValue(payload.title),
-      Priority: priorityHeaderValue(payload.priority),
-      Tags: sanitizeHeaderValue(payload.tags),
-      'Content-Type': 'text/plain; charset=utf-8',
-    };
-
-    if (clickUrl) {
-      const safeClick = sanitizeHeaderValue(clickUrl);
-      headers.Click = safeClick;
-      headers.Actions = `view, Open Admin Panel, ${safeClick}`;
-    }
-
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
-
-    const res = await fetch(`${serverUrl}/${encodeURIComponent(topic)}`, {
-      method: 'POST',
-      headers,
-      body: payload.body,
-      signal: controller.signal,
-    });
-
-    if (!res.ok) {
-      console.warn(`[ntfy] Delivery returned HTTP ${res.status}`);
-      return { ok: false, status: res.status, error: `ntfy server returned HTTP ${res.status}` };
-    }
-
-    return { ok: true, status: res.status };
-  } catch (err) {
-    const reason =
-      err instanceof Error && err.name === 'AbortError'
-        ? `ntfy request timed out after ${NTFY_TIMEOUT_MS}ms`
-        : err instanceof Error
-          ? err.message
-          : 'Unknown ntfy delivery error';
-    console.warn(`[ntfy] Delivery failed: ${reason}`);
-    return { ok: false, error: reason };
-  } finally {
-    clearTimeout(timeoutId);
+  const serverUrl = validateNtfyServerUrl(rawServer, isProd);
+  if (!serverUrl) {
+    return { ok: false, error: isProd ? 'Invalid ntfy server URL (must be a public https:// URL).' : 'Invalid ntfy server URL.' };
   }
+
+  const topic = validateNtfyTopic(rawTopic);
+  if (!topic) {
+    return { ok: false, error: 'Invalid or missing ntfy topic (use 3-128 letters, numbers, hyphens, or underscores).' };
+  }
+
+  const clickUrl = validateNtfyClickUrl(rawClick, !isProd);
+  const headers: Record<string, string> = {
+    Title: sanitizeHeaderValue(payload.title),
+    Priority: priorityHeaderValue(payload.priority),
+    Tags: sanitizeHeaderValue(payload.tags),
+    'Content-Type': 'text/plain; charset=utf-8',
+  };
+
+  if (clickUrl) {
+    const safeClick = sanitizeHeaderValue(clickUrl);
+    if (safeClick) {
+      headers.Click = safeClick;
+      headers.Actions = sanitizeHeaderValue(`view, Open Admin Panel, ${safeClick}`);
+    }
+  }
+
+  if (token) {
+    headers.Authorization = `Bearer ${sanitizeHeaderValue(token)}`;
+  }
+
+  const endpoint = `${serverUrl}/${encodeURIComponent(topic)}`;
+  let lastResult: NtfyDispatchResult = { ok: false, error: 'Unknown ntfy delivery error' };
+
+  for (let attempt = 0; attempt <= NTFY_RETRY_BACKOFFS_MS.length; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), NTFY_TIMEOUT_MS);
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: payload.body,
+        signal: controller.signal,
+      });
+
+      if (res.ok) {
+        return { ok: true, status: res.status };
+      }
+
+      lastResult = { ok: false, status: res.status, error: `ntfy server returned HTTP ${res.status}` };
+      console.warn(`[ntfy] Delivery attempt ${attempt + 1} returned HTTP ${res.status}`);
+
+      if (!isRetryableStatus(res.status) || attempt >= NTFY_RETRY_BACKOFFS_MS.length) {
+        return lastResult;
+      }
+    } catch (err) {
+      const reason =
+        err instanceof Error && err.name === 'AbortError'
+          ? `ntfy request timed out after ${NTFY_TIMEOUT_MS}ms`
+          : err instanceof Error
+            ? err.message
+            : 'Unknown ntfy delivery error';
+      lastResult = { ok: false, error: reason };
+      console.warn(`[ntfy] Delivery attempt ${attempt + 1} failed: ${reason}`);
+
+      if (!isRetryableNetworkError(err) || attempt >= NTFY_RETRY_BACKOFFS_MS.length) {
+        return lastResult;
+      }
+    } finally {
+      clearTimeout(timeoutId);
+    }
+
+    await delayMs(NTFY_RETRY_BACKOFFS_MS[attempt]);
+  }
+
+  return lastResult;
 }
 
 export async function sendNewOrderNtfy(env: Env, order: OrderRecord): Promise<NtfyDispatchResult> {
@@ -323,7 +368,7 @@ export async function sendNewOrderNtfy(env: Env, order: OrderRecord): Promise<Nt
 
     const totalFormatted = formatPKR(order.totalPaisa);
     const itemCount = order.items.reduce((sum, item) => sum + item.quantity, 0);
-    const title = `New ETHEREAL Order #${order.orderNumber} — ${totalFormatted}`;
+    const title = `New ETHEREAL Order #${order.orderNumber} - ${totalFormatted}`;
     const body = [
       `Order: #${order.orderNumber}`,
       `Time: ${formatKarachiDateTime(order.receivedAt)}`,
@@ -333,14 +378,37 @@ export async function sendNewOrderNtfy(env: Env, order: OrderRecord): Promise<Nt
       `Items: ${formatItemsSummary(order)}`,
     ].join('\n');
 
-    return await sendNtfyMessage(env, {
+    const result = await sendNtfyMessage(env, {
       title,
       body,
       priority: settings.priority,
       tags: 'shopping_bags,package',
     });
+
+    if (!result.skipped) {
+      if (result.ok) {
+        await recordAuditLog(env, null, 'system:ntfy', 'ntfy_order_alert_sent', 'order', order.id, {
+          orderNumber: order.orderNumber,
+          status: result.status ?? 200,
+        }).catch(() => {});
+      } else {
+        await recordAuditLog(env, null, 'system:ntfy', 'ntfy_delivery_failed', 'order', order.id, {
+          orderNumber: order.orderNumber,
+          status: result.status ?? null,
+          error: result.error ?? 'Unknown error',
+        }).catch(() => {});
+      }
+    }
+
+    return result;
   } catch (err) {
-    console.warn('[ntfy] Unexpected new order notification error:', err instanceof Error ? err.message : String(err));
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn('[ntfy] Unexpected new order notification error:', message);
+    await recordAuditLog(env, null, 'system:ntfy', 'ntfy_delivery_failed', 'order', order.id, {
+      orderNumber: order.orderNumber,
+      status: null,
+      error: message,
+    }).catch(() => {});
     return { ok: false, error: 'Notification failed' };
   }
 }
@@ -368,14 +436,37 @@ export async function sendCustomerCancelNtfy(
       `Items: ${formatItemsSummary(order)}`,
     ].join('\n');
 
-    return await sendNtfyMessage(env, {
+    const result = await sendNtfyMessage(env, {
       title,
       body,
       priority: 'default',
       tags: 'warning',
     });
+
+    if (!result.skipped) {
+      if (result.ok) {
+        await recordAuditLog(env, null, 'system:ntfy', 'ntfy_order_alert_sent', 'order', order.id, {
+          orderNumber: order.orderNumber,
+          status: result.status ?? 200,
+        }).catch(() => {});
+      } else {
+        await recordAuditLog(env, null, 'system:ntfy', 'ntfy_delivery_failed', 'order', order.id, {
+          orderNumber: order.orderNumber,
+          status: result.status ?? null,
+          error: result.error ?? 'Unknown error',
+        }).catch(() => {});
+      }
+    }
+
+    return result;
   } catch (err) {
-    console.warn('[ntfy] Unexpected cancellation notification error:', err instanceof Error ? err.message : String(err));
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn('[ntfy] Unexpected cancellation notification error:', message);
+    await recordAuditLog(env, null, 'system:ntfy', 'ntfy_delivery_failed', 'order', order.id, {
+      orderNumber: order.orderNumber,
+      status: null,
+      error: message,
+    }).catch(() => {});
     return { ok: false, error: 'Notification failed' };
   }
 }

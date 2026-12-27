@@ -22,8 +22,10 @@ export function ShopPage() {
     ogImageUrl: resolveMediaUrl(shopPage.ogImageMediaId, false),
   });
 
-  const bannerDesktop = resolveMediaUrl(shopPage.bannerMediaId, false);
-  const bannerMobile = resolveMediaUrl(shopPage.bannerMobileMediaId || shopPage.bannerMediaId, true);
+  const rawDesktop = resolveMediaUrl(shopPage.bannerMediaId, false);
+  const rawMobile = resolveMediaUrl(shopPage.bannerMobileMediaId, true);
+  const bannerDesktop = rawDesktop || rawMobile;
+  const bannerMobile = rawMobile || rawDesktop;
 
   const filterOptions = useMemo(() => {
     if (categories.length > 0) {

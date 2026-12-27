@@ -398,6 +398,180 @@ export function createAdminRoutes() {
     });
   });
 
+  admin.post('/dashboard/recalculate', async (c) => {
+    const auth = await requireAdmin(c, { ownerOnly: true });
+    if (auth instanceof Response) return auth;
+
+    const { results: orderRows } = await c.env.DB.prepare(
+      `SELECT id, received_at, fulfilment_status, payment_status, total_paisa FROM orders`
+    ).all<{
+      id: string;
+      received_at: string;
+      fulfilment_status: string;
+      payment_status: string;
+      total_paisa: number;
+    }>();
+
+    const { results: itemRows } = await c.env.DB.prepare(
+      `SELECT order_id, product_id, product_name, quantity, line_total_paisa FROM order_items`
+    ).all<{
+      order_id: string;
+      product_id: string | null;
+      product_name: string;
+      quantity: number;
+      line_total_paisa: number;
+    }>();
+
+    const { results: productRows } = await c.env.DB.prepare(
+      `SELECT id, name, cost_paisa FROM products`
+    ).all<{ id: string; name: string; cost_paisa: number | null }>();
+
+    let purgeCount = 0;
+    try {
+      const purgeRow = await c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM purge_manifest`).first<{
+        cnt: number;
+      }>();
+      purgeCount = Number(purgeRow?.cnt ?? 0);
+    } catch {
+      purgeCount = 0;
+    }
+
+    const productCostMap = new Map<string, number>();
+    const productNameMap = new Map<string, string>();
+    for (const p of productRows) {
+      productCostMap.set(p.id, Math.max(0, Number(p.cost_paisa ?? 0)));
+      productNameMap.set(p.id, p.name);
+    }
+
+    const itemsByOrder = new Map<string, typeof itemRows>();
+    for (const item of itemRows) {
+      const list = itemsByOrder.get(item.order_id) ?? [];
+      list.push(item);
+      itemsByOrder.set(item.order_id, list);
+    }
+
+    interface DailyBucket {
+      ordersCount: number;
+      unitsSold: number;
+      grossRevenuePaisa: number;
+      verifiedReceiptsPaisa: number;
+      estimatedCostPaisa: number;
+      cancelledCount: number;
+    }
+    interface ProductBucket {
+      productName: string;
+      unitsSold: number;
+      grossRevenuePaisa: number;
+      estimatedCostPaisa: number;
+    }
+
+    const dailyMap = new Map<string, DailyBucket>();
+    const productMap = new Map<string, ProductBucket>();
+    let earliestRetainedDateKey: string | null = null;
+
+    for (const ord of orderRows) {
+      const dateKey = getKarachiDateKey(ord.received_at);
+      if (!earliestRetainedDateKey || dateKey < earliestRetainedDateKey) {
+        earliestRetainedDateKey = dateKey;
+      }
+      const bucket: DailyBucket = dailyMap.get(dateKey) ?? {
+        ordersCount: 0,
+        unitsSold: 0,
+        grossRevenuePaisa: 0,
+        verifiedReceiptsPaisa: 0,
+        estimatedCostPaisa: 0,
+        cancelledCount: 0,
+      };
+
+      if (ord.fulfilment_status === 'Cancelled') {
+        bucket.cancelledCount += 1;
+        dailyMap.set(dateKey, bucket);
+        continue;
+      }
+
+      const ordItems = itemsByOrder.get(ord.id) ?? [];
+      let orderUnits = 0;
+      let orderCostPaisa = 0;
+      for (const item of ordItems) {
+        orderUnits += Number(item.quantity || 0);
+        const unitCost = item.product_id ? (productCostMap.get(item.product_id) ?? 0) : 0;
+        const lineCost = unitCost * Number(item.quantity || 0);
+        orderCostPaisa += lineCost;
+
+        if (item.product_id) {
+          const pBucket: ProductBucket = productMap.get(item.product_id) ?? {
+            productName: productNameMap.get(item.product_id) || item.product_name,
+            unitsSold: 0,
+            grossRevenuePaisa: 0,
+            estimatedCostPaisa: 0,
+          };
+          pBucket.unitsSold += Number(item.quantity || 0);
+          pBucket.grossRevenuePaisa += Number(item.line_total_paisa || 0);
+          pBucket.estimatedCostPaisa += lineCost;
+          productMap.set(item.product_id, pBucket);
+        }
+      }
+
+      bucket.ordersCount += 1;
+      bucket.unitsSold += orderUnits;
+      bucket.grossRevenuePaisa += Number(ord.total_paisa || 0);
+      if (ord.payment_status === 'Verified') {
+        bucket.verifiedReceiptsPaisa += Number(ord.total_paisa || 0);
+      }
+      bucket.estimatedCostPaisa += orderCostPaisa;
+      dailyMap.set(dateKey, bucket);
+    }
+
+    const now = nowUtcIso();
+    const stmts: D1PreparedStatement[] = [];
+
+    if (purgeCount > 0 && earliestRetainedDateKey) {
+      stmts.push(
+        c.env.DB.prepare(`DELETE FROM daily_aggregates WHERE date_karachi >= ?`).bind(earliestRetainedDateKey)
+      );
+    } else {
+      stmts.push(c.env.DB.prepare(`DELETE FROM daily_aggregates`));
+    }
+    stmts.push(c.env.DB.prepare(`DELETE FROM product_aggregates`));
+
+    for (const [dateKey, b] of dailyMap.entries()) {
+      stmts.push(
+        c.env.DB.prepare(
+          `INSERT INTO daily_aggregates (date_karachi, orders_count, units_sold, gross_revenue_paisa, verified_receipts_paisa, estimated_cost_paisa, cancelled_count, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(
+          dateKey,
+          b.ordersCount,
+          b.unitsSold,
+          b.grossRevenuePaisa,
+          b.verifiedReceiptsPaisa,
+          b.estimatedCostPaisa,
+          b.cancelledCount,
+          now
+        )
+      );
+    }
+
+    for (const [productId, p] of productMap.entries()) {
+      stmts.push(
+        c.env.DB.prepare(
+          `INSERT INTO product_aggregates (product_id, product_name, units_sold, gross_revenue_paisa, estimated_cost_paisa, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)`
+        ).bind(productId, p.productName, p.unitsSold, p.grossRevenuePaisa, p.estimatedCostPaisa, now)
+      );
+    }
+
+    await c.env.DB.batch(stmts);
+    const daysRebuilt = dailyMap.size;
+    const productsRebuilt = productMap.size;
+    await recordAuditLog(c.env, auth.user.id, auth.user.email, 'dashboard_aggregates_recalculated', 'dashboard', null, {
+      daysRebuilt,
+      productsRebuilt,
+      purgeManifestCount: purgeCount,
+    });
+    return c.json({ ok: true, daysRebuilt, productsRebuilt });
+  });
+
   // --- Products CRUD + CSV Import/Export ---
   admin.get('/products', async (c) => {
     const auth = await requireAdmin(c, { allowedRoles: ['Admin', 'Product Manager'] });
@@ -1424,8 +1598,28 @@ export function createAdminRoutes() {
         return c.json({ error: 'Order is already cancelled or was modified concurrently.' }, 409);
       }
 
+      let totalUnits = 0;
+      let estimatedCostPaisa = 0;
+      const itemCosts = new Map<string, number>();
+      const distinctProductIds = Array.from(
+        new Set(order.items.map((item) => item.productId).filter((pid): pid is string => Boolean(pid)))
+      );
+      const productCostMap = new Map<string, number>();
+      for (const pid of distinctProductIds) {
+        const prod = await c.env.DB.prepare(`SELECT cost_paisa FROM products WHERE id = ?`)
+          .bind(pid)
+          .first<{ cost_paisa: number | null }>();
+        productCostMap.set(pid, Math.max(0, Number(prod?.cost_paisa ?? 0)));
+      }
+
       const restoreStmts: D1PreparedStatement[] = [];
       for (const item of order.items) {
+        totalUnits += item.quantity;
+        const unitCost = item.productId ? (productCostMap.get(item.productId) ?? 0) : 0;
+        const lineCost = unitCost * item.quantity;
+        estimatedCostPaisa += lineCost;
+        itemCosts.set(item.id, lineCost);
+
         if (item.variantId && item.productId) {
           restoreStmts.push(
             c.env.DB.prepare(
@@ -1439,11 +1633,39 @@ export function createAdminRoutes() {
             ).bind(`sm-${randomHex(8)}`, item.variantId, item.productId, item.quantity, auth.user.email, id, now)
           );
         }
+        if (item.productId) {
+          restoreStmts.push(
+            c.env.DB.prepare(
+              `UPDATE product_aggregates
+               SET units_sold = MAX(0, units_sold - ?),
+                   gross_revenue_paisa = MAX(0, gross_revenue_paisa - ?),
+                   estimated_cost_paisa = MAX(0, estimated_cost_paisa - ?),
+                   updated_at = ?
+               WHERE product_id = ?`
+            ).bind(item.quantity, item.lineTotalPaisa, itemCosts.get(item.id) ?? 0, now, item.productId)
+          );
+        }
       }
       restoreStmts.push(
         c.env.DB.prepare(
-          `UPDATE daily_aggregates SET cancelled_count = cancelled_count + 1, updated_at = ? WHERE date_karachi = ?`
-        ).bind(now, getKarachiDateKey(order.receivedAt))
+          `UPDATE daily_aggregates
+           SET orders_count = MAX(0, orders_count - 1),
+               units_sold = MAX(0, units_sold - ?),
+               gross_revenue_paisa = MAX(0, gross_revenue_paisa - ?),
+               verified_receipts_paisa = CASE WHEN ? = 'Verified' THEN MAX(0, verified_receipts_paisa - ?) ELSE verified_receipts_paisa END,
+               estimated_cost_paisa = MAX(0, estimated_cost_paisa - ?),
+               cancelled_count = cancelled_count + 1,
+               updated_at = ?
+           WHERE date_karachi = ?`
+        ).bind(
+          totalUnits,
+          order.totalPaisa,
+          order.paymentStatus,
+          order.totalPaisa,
+          estimatedCostPaisa,
+          now,
+          getKarachiDateKey(order.receivedAt)
+        )
       );
       await c.env.DB.batch(restoreStmts);
     } else {
@@ -1488,6 +1710,9 @@ export function createAdminRoutes() {
 
     const order = await loadOrderRecordById(c.env, id);
     if (!order) return c.json({ error: 'Order not found' }, 404);
+    if (order.fulfilmentStatus === 'Cancelled' && nextPay === 'Verified') {
+      return c.json({ error: 'Cannot verify payment on a cancelled order.' }, 400);
+    }
 
     const now = nowUtcIso();
     const dateKey = getKarachiDateKey(order.receivedAt);
@@ -1612,7 +1837,7 @@ export function createAdminRoutes() {
         `UPDATE orders SET discount_paisa = ?, delivery_paisa = ?, total_paisa = ? WHERE id = ?`
       ).bind(newDiscount, newDelivery, newTotal, id),
     ];
-    if (deltaPaisa !== 0) {
+    if (deltaPaisa !== 0 && order.fulfilmentStatus !== 'Cancelled') {
       stmts.push(
         c.env.DB.prepare(
           `UPDATE daily_aggregates
@@ -1681,7 +1906,17 @@ export function createAdminRoutes() {
     const dateKey = getKarachiDateKey(order.receivedAt);
     const stmts: D1PreparedStatement[] = [];
 
-    if (order.fulfilmentStatus !== 'Cancelled') {
+    if (order.fulfilmentStatus === 'Cancelled') {
+      // Cancelled orders already reversed stock, revenue, units, cost, and product_aggregates on cancel
+      stmts.push(
+        c.env.DB.prepare(
+          `UPDATE daily_aggregates
+           SET cancelled_count = MAX(0, cancelled_count - 1),
+               updated_at = ?
+           WHERE date_karachi = ?`
+        ).bind(now, dateKey)
+      );
+    } else {
       for (const item of order.items) {
         if (item.variantId && item.productId) {
           stmts.push(
@@ -1691,44 +1926,42 @@ export function createAdminRoutes() {
           );
         }
       }
-    }
 
-    stmts.push(
-      c.env.DB.prepare(
-        `UPDATE daily_aggregates
-         SET orders_count = MAX(0, orders_count - 1),
-             units_sold = MAX(0, units_sold - ?),
-             gross_revenue_paisa = MAX(0, gross_revenue_paisa - ?),
-             verified_receipts_paisa = CASE WHEN ? = 'Verified' THEN MAX(0, verified_receipts_paisa - ?) ELSE verified_receipts_paisa END,
-             estimated_cost_paisa = MAX(0, estimated_cost_paisa - ?),
-             cancelled_count = CASE WHEN ? = 'Cancelled' THEN MAX(0, cancelled_count - 1) ELSE cancelled_count END,
-             updated_at = ?
-         WHERE date_karachi = ?`
-      ).bind(
-        totalUnits,
-        order.totalPaisa,
-        order.paymentStatus,
-        order.totalPaisa,
-        estimatedCostPaisa,
-        order.fulfilmentStatus,
-        now,
-        dateKey
-      )
-    );
+      stmts.push(
+        c.env.DB.prepare(
+          `UPDATE daily_aggregates
+           SET orders_count = MAX(0, orders_count - 1),
+               units_sold = MAX(0, units_sold - ?),
+               gross_revenue_paisa = MAX(0, gross_revenue_paisa - ?),
+               verified_receipts_paisa = CASE WHEN ? = 'Verified' THEN MAX(0, verified_receipts_paisa - ?) ELSE verified_receipts_paisa END,
+               estimated_cost_paisa = MAX(0, estimated_cost_paisa - ?),
+               updated_at = ?
+           WHERE date_karachi = ?`
+        ).bind(
+          totalUnits,
+          order.totalPaisa,
+          order.paymentStatus,
+          order.totalPaisa,
+          estimatedCostPaisa,
+          now,
+          dateKey
+        )
+      );
 
-    for (const item of order.items) {
-      if (item.productId) {
-        const lineCost = itemCosts.get(item.id) ?? 0;
-        stmts.push(
-          c.env.DB.prepare(
-            `UPDATE product_aggregates
-             SET units_sold = MAX(0, units_sold - ?),
-                 gross_revenue_paisa = MAX(0, gross_revenue_paisa - ?),
-                 estimated_cost_paisa = MAX(0, estimated_cost_paisa - ?),
-                 updated_at = ?
-             WHERE product_id = ?`
-          ).bind(item.quantity, item.lineTotalPaisa, lineCost, now, item.productId)
-        );
+      for (const item of order.items) {
+        if (item.productId) {
+          const lineCost = itemCosts.get(item.id) ?? 0;
+          stmts.push(
+            c.env.DB.prepare(
+              `UPDATE product_aggregates
+               SET units_sold = MAX(0, units_sold - ?),
+                   gross_revenue_paisa = MAX(0, gross_revenue_paisa - ?),
+                   estimated_cost_paisa = MAX(0, estimated_cost_paisa - ?),
+                   updated_at = ?
+               WHERE product_id = ?`
+            ).bind(item.quantity, item.lineTotalPaisa, lineCost, now, item.productId)
+          );
+        }
       }
     }
 
@@ -2148,12 +2381,12 @@ export function createAdminRoutes() {
       `SELECT id, version_number FROM site_versions WHERE status = 'draft' ORDER BY version_number DESC LIMIT 1`
     ).first<{ id: string; version_number: number }>();
 
-    const existingNtfy = body.bundle.ntfy ? undefined : await readStoredNtfySettings(c.env);
-    const existingOrderLimits = body.bundle.orderLimits ? undefined : await readStoredOrderLimits(c.env);
+    const storedNtfy = await readStoredNtfySettings(c.env);
+    const storedOrderLimits = await readStoredOrderLimits(c.env);
     const nextBundle: SiteBundle = {
       ...body.bundle,
-      ...(body.bundle.ntfy ? {} : { ntfy: existingNtfy }),
-      ...(body.bundle.orderLimits ? {} : { orderLimits: existingOrderLimits }),
+      ntfy: storedNtfy,
+      orderLimits: storedOrderLimits,
       status: 'draft',
     };
 
@@ -2197,9 +2430,13 @@ export function createAdminRoutes() {
     const now = nowUtcIso();
     const pubId = `sv-pub-${randomHex(6)}`;
 
+    const storedNtfy = await readStoredNtfySettings(c.env);
+    const storedOrderLimits = await readStoredOrderLimits(c.env);
     const draftBundle = JSON.parse(String(draftRow.bundle_json)) as SiteBundle;
     const pubBundle: SiteBundle = {
       ...draftBundle,
+      ntfy: storedNtfy,
+      orderLimits: storedOrderLimits,
       versionId: pubId,
       versionNumber: pubVer,
       status: 'published',
@@ -2752,7 +2989,7 @@ export function createAdminRoutes() {
     }
 
     const result = await sendNtfyMessage(c.env, {
-      title: 'ETHEREAL — Test Notification',
+      title: 'ETHEREAL - Test Notification',
       body: 'ntfy is connected! Order alerts will arrive here.',
       priority: overrides.priority ?? 'high',
       tags: 'white_check_mark,package',

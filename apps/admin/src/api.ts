@@ -11,7 +11,21 @@ export interface AdminUser {
   reauthVerifiedAt: string | null;
 }
 
-export const API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '/api').replace(/\/$/, '');
+const RAW_VITE_API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '')
+  .trim()
+  .replace(/\/+$/, '');
+
+const IS_PAGES_PROD =
+  typeof window !== 'undefined' &&
+  !import.meta.env.DEV &&
+  window.location.hostname.endsWith('.pages.dev');
+
+export const API_BASE = IS_PAGES_PROD ? '/api' : (RAW_VITE_API_BASE || '/api');
+export const DIRECT_API_BASE = RAW_VITE_API_BASE || API_BASE;
+
+const FALLBACK_ABSOLUTE_API_BASE = /^https?:\/\//i.test(RAW_VITE_API_BASE)
+  ? RAW_VITE_API_BASE
+  : '';
 
 // Held strictly in JS memory (never localStorage/sessionStorage) alongside HttpOnly cookie
 let memoryToken: string | null = null;
@@ -56,6 +70,13 @@ export async function adminFetch<T = unknown>(
       headers,
       credentials: 'include',
     });
+    if (res.status === 404 && API_BASE === '/api' && FALLBACK_ABSOLUTE_API_BASE) {
+      res = await fetch(`${FALLBACK_ABSOLUTE_API_BASE}${path}`, {
+        ...options,
+        headers,
+        credentials: 'include',
+      });
+    }
   } catch {
     throw new ApiError(
       `Cannot reach the API server (${API_BASE}). Check that the API Worker is deployed and ALLOWED_ORIGINS includes ${typeof window !== 'undefined' ? window.location.origin : 'this admin origin'}.`,
@@ -84,12 +105,49 @@ export async function adminFetch<T = unknown>(
   return parsed as T;
 }
 
-export function buildStorefrontUrl(pathWithQuery: string): string {
-  const configured = import.meta.env.VITE_STOREFRONT_URL as string | undefined;
+export function buildStorefrontUrl(
+  pathWithQuery: string,
+  options?: { configuredUrl?: string; locationHostname?: string; locationPort?: string }
+): string {
+  const normalizedPath = pathWithQuery.startsWith('/') ? pathWithQuery : `/${pathWithQuery}`;
+  const configured = (
+    options?.configuredUrl !== undefined
+      ? options.configuredUrl
+      : (import.meta.env.VITE_STOREFRONT_URL as string | undefined)
+  )?.trim();
+
   if (configured) {
-    return `${configured.replace(/\/$/, '')}${pathWithQuery}`;
+    return `${configured.replace(/\/+$/, '')}${normalizedPath}`;
   }
-  return pathWithQuery;
+
+  const hostname =
+    options?.locationHostname !== undefined
+      ? options.locationHostname.trim().toLowerCase()
+      : typeof window !== 'undefined'
+        ? window.location.hostname.toLowerCase()
+        : '';
+  const port =
+    options?.locationPort !== undefined
+      ? options.locationPort.trim()
+      : typeof window !== 'undefined'
+        ? window.location.port
+        : '';
+
+  if (hostname.endsWith('.pages.dev')) {
+    const labels = hostname.split('.');
+    // Strip any Pages preview hash prefix (e.g. abc123.ethereal-admin.pages.dev -> ethereal-admin.pages.dev)
+    const baseHost = labels.length > 3 ? labels.slice(-3).join('.') : hostname;
+    if (baseHost.endsWith('-admin.pages.dev')) {
+      return `https://${baseHost.replace(/-admin\.pages\.dev$/, '-store.pages.dev')}${normalizedPath}`;
+    }
+    return `https://ethereal-store.pages.dev${normalizedPath}`;
+  }
+
+  if ((hostname === 'localhost' || hostname === '127.0.0.1') && port === '3001') {
+    return `http://localhost:3000${normalizedPath}`;
+  }
+
+  return normalizedPath;
 }
 
 export function resolveAdminMediaUrl(url: string | null | undefined): string {

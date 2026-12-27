@@ -1868,7 +1868,7 @@ describe('ETHEREAL Platform Regression Suite', () => {
     expect(bootRes.status).toBe(200);
     const etag = bootRes.headers.get('etag');
     expect(etag).toMatch(/^W\/"[0-9a-f]+-[0-9a-f]+"$/);
-    expect(bootRes.headers.get('cache-control')).toContain('s-maxage=60');
+    expect(bootRes.headers.get('cache-control')).toContain('s-maxage=5');
     expect(bootRes.headers.get('access-control-allow-origin')).toBe(previewOrigin);
 
     const bootJson = (await bootRes.json()) as {
@@ -1919,5 +1919,219 @@ describe('ETHEREAL Platform Regression Suite', () => {
     expect(adminListJson.products[0].variants[0]).toHaveProperty('reservedStock');
     expect(adminListJson.products[0].variants[0]).toHaveProperty('soldCount');
     expect(adminListJson.products[0].variants[0]).toHaveProperty('lowStockThreshold');
+  });
+
+  it('reverses aggregates on customer & admin cancel, prevents double-subtract on delete, blocks verify on cancelled, recalculates cleanly, and preserves ntfy/orderLimits on draft/publish', async () => {
+    const bladeVariant = await env.DB.prepare(
+      `SELECT id FROM product_variants WHERE product_id = 'prod-the-blade' AND is_active = 1 LIMIT 1`
+    ).first<{ id: string }>();
+    expect(bladeVariant?.id).toBeTruthy();
+    await env.DB.prepare(`UPDATE product_variants SET stock = 50 WHERE id = ?`).bind(bladeVariant!.id).run();
+
+    const makeOrderPayload = (phone: string, qty = 2) => ({
+      idempotencyKey: `idem-cancel-${phone}-${qty}-${Math.random().toString(36).slice(2, 10)}`,
+      firstName: 'Tariq',
+      lastName: 'Mehmood',
+      phone,
+      addressLine1: 'House 42, Block 5, Clifton',
+      city: 'Karachi',
+      province: 'Sindh',
+      country: 'Pakistan',
+      paymentMethod: 'COD' as const,
+      acceptedNoReturnsPolicy: true,
+      items: [{ productId: 'prod-the-blade', variantId: bladeVariant!.id, quantity: qty }],
+    });
+
+    // Clear aggregates for deterministic assertions
+    await env.DB.prepare(`DELETE FROM order_items`).run();
+    await env.DB.prepare(`DELETE FROM orders`).run();
+    await env.DB.prepare(`DELETE FROM daily_aggregates`).run();
+    await env.DB.prepare(`DELETE FROM product_aggregates`).run();
+
+    // 1. Place Order A (kept active)
+    const ordARes = await req('/api/storefront/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.231' },
+      body: JSON.stringify(makeOrderPayload('03019991101', 1)),
+    });
+    expect(ordARes.status).toBe(201);
+    const ordA = ((await ordARes.json()) as { order: { id: string; orderNumber: string; totalPaisa: number } }).order;
+
+    // 2. Place Order B -> Customer Cancel
+    const ordBRes = await req('/api/storefront/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.232' },
+      body: JSON.stringify(makeOrderPayload('03019991102', 2)),
+    });
+    expect(ordBRes.status).toBe(201);
+    const ordB = ((await ordBRes.json()) as { order: { id: string; orderNumber: string; totalPaisa: number } }).order;
+
+    const custCancelRes = await req('/api/storefront/orders/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.232' },
+      body: JSON.stringify({ orderNumber: ordB.orderNumber, phone: '03019991102', reason: 'Changed mind' }),
+    });
+    expect(custCancelRes.status).toBe(200);
+
+    // 3. Place Order C -> Admin Cancel
+    const ordCRes = await req('/api/storefront/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.233' },
+      body: JSON.stringify(makeOrderPayload('03019991103', 3)),
+    });
+    expect(ordCRes.status).toBe(201);
+    const ordC = ((await ordCRes.json()) as { order: { id: string; orderNumber: string; totalPaisa: number } }).order;
+
+    const adminCancelRes = await req(`/api/admin/orders/${ordC.id}/status`, {
+      method: 'PATCH',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fulfilmentStatus: 'Cancelled', reason: 'Fake order' }),
+    });
+    expect(adminCancelRes.status).toBe(200);
+
+    // Verify daily_aggregates & product_aggregates reflect ONLY Order A + 2 cancelled
+    let daily = await env.DB.prepare(
+      `SELECT orders_count, units_sold, gross_revenue_paisa, cancelled_count FROM daily_aggregates LIMIT 1`
+    ).first<{ orders_count: number; units_sold: number; gross_revenue_paisa: number; cancelled_count: number }>();
+    expect(daily).toEqual({
+      orders_count: 1,
+      units_sold: 1,
+      gross_revenue_paisa: ordA.totalPaisa,
+      cancelled_count: 2,
+    });
+
+    let prodAgg = await env.DB.prepare(
+      `SELECT units_sold FROM product_aggregates WHERE product_id = 'prod-the-blade'`
+    ).first<{ units_sold: number }>();
+    expect(prodAgg?.units_sold).toBe(1);
+
+    // 4. Reject verifying payment on a cancelled order
+    const verifyCancelledRes = await req(`/api/admin/orders/${ordC.id}/payment-verify`, {
+      method: 'POST',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paymentStatus: 'Verified' }),
+    });
+    expect(verifyCancelledRes.status).toBe(400);
+
+    // 5. Delete already-cancelled Order B -> ONLY decrements cancelled_count (no double subtraction)
+    await req('/api/admin/auth/reauth', {
+      method: 'POST',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'OwnerPassword123!' }),
+    });
+    const delCancelledRes = await req(`/api/admin/orders/${ordB.id}`, {
+      method: 'DELETE',
+      token: ownerToken,
+    });
+    expect(delCancelledRes.status).toBe(200);
+
+    daily = await env.DB.prepare(
+      `SELECT orders_count, units_sold, gross_revenue_paisa, cancelled_count FROM daily_aggregates LIMIT 1`
+    ).first<{ orders_count: number; units_sold: number; gross_revenue_paisa: number; cancelled_count: number }>();
+    expect(daily).toEqual({
+      orders_count: 1,
+      units_sold: 1,
+      gross_revenue_paisa: ordA.totalPaisa,
+      cancelled_count: 1,
+    });
+    prodAgg = await env.DB.prepare(
+      `SELECT units_sold FROM product_aggregates WHERE product_id = 'prod-the-blade'`
+    ).first<{ units_sold: number }>();
+    expect(prodAgg?.units_sold).toBe(1);
+
+    // 6. Simulate ghost revenue from historical un-reversed cancel -> recalculate removes it cleanly
+    await env.DB.prepare(
+      `UPDATE daily_aggregates SET orders_count = 9, units_sold = 205, gross_revenue_paisa = gross_revenue_paisa + 99999900`
+    ).run();
+    await env.DB.prepare(
+      `UPDATE product_aggregates SET units_sold = 205 WHERE product_id = 'prod-the-blade'`
+    ).run();
+
+    const recalcRes = await req('/api/admin/dashboard/recalculate', {
+      method: 'POST',
+      token: ownerToken,
+    });
+    expect(recalcRes.status).toBe(200);
+    daily = await env.DB.prepare(
+      `SELECT orders_count, units_sold, gross_revenue_paisa, cancelled_count FROM daily_aggregates LIMIT 1`
+    ).first<{ orders_count: number; units_sold: number; gross_revenue_paisa: number; cancelled_count: number }>();
+    expect(daily).toEqual({
+      orders_count: 1,
+      units_sold: 1,
+      gross_revenue_paisa: ordA.totalPaisa,
+      cancelled_count: 1,
+    });
+    prodAgg = await env.DB.prepare(
+      `SELECT units_sold FROM product_aggregates WHERE product_id = 'prod-the-blade'`
+    ).first<{ units_sold: number }>();
+    expect(prodAgg?.units_sold).toBe(1);
+
+    // 7. PUT /site/draft and POST /site/publish always preserve stored ntfy & orderLimits
+    await req('/api/admin/settings/ntfy', {
+      method: 'PUT',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        enabled: true,
+        serverUrl: 'https://ntfy.sh',
+        topic: 'preserved-live-topic-123',
+        notifyOnNewOrder: true,
+        notifyOnCustomerCancel: true,
+        priority: 'high',
+        adminOrdersUrl: 'https://ethereal-admin.pages.dev',
+      }),
+    });
+    await req('/api/admin/settings/order-limits', {
+      method: 'PUT',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        maxQtyPerVariant: 4,
+        maxTotalUnitsPerOrder: 7,
+        maxCodOrderPaisa: 1200000,
+        maxOrdersPerPhonePerWindow: 2,
+        maxOrdersPerIpPerWindow: 5,
+        orderWindowMinutes: 60,
+        duplicateOrderWindowMinutes: 10,
+      }),
+    });
+
+    const bundleRes = await req('/api/admin/site/bundle', { token: ownerToken });
+    const bundleData = (await bundleRes.json()) as { draft: Record<string, unknown> };
+    const staleBundle = {
+      ...bundleData.draft,
+      ntfy: { enabled: false, serverUrl: 'https://ntfy.sh', topic: 'stale-overwrite-topic' },
+      orderLimits: { maxQtyPerVariant: 999, maxTotalUnitsPerOrder: 999 },
+    };
+
+    const saveDraftRes = await req('/api/admin/site/draft', {
+      method: 'PUT',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bundle: staleBundle, note: 'Design edit' }),
+    });
+    expect(saveDraftRes.status).toBe(200);
+
+    const pubRes = await req('/api/admin/site/publish', {
+      method: 'POST',
+      token: ownerToken,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ note: 'Publish design edit' }),
+    });
+    expect(pubRes.status).toBe(200);
+
+    const settingsAfter = (await (
+      await req('/api/admin/settings', { token: ownerToken })
+    ).json()) as {
+      ntfy: { enabled: boolean; topic: string };
+      orderLimits: { maxQtyPerVariant: number; maxTotalUnitsPerOrder: number };
+    };
+    expect(settingsAfter.ntfy.enabled).toBe(true);
+    expect(settingsAfter.ntfy.topic).toBe('preserved-live-topic-123');
+    expect(settingsAfter.orderLimits.maxQtyPerVariant).toBe(4);
+    expect(settingsAfter.orderLimits.maxTotalUnitsPerOrder).toBe(7);
   });
 });

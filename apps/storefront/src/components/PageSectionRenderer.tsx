@@ -20,8 +20,10 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
     section.visibleDesktop ? 'md:block' : 'md:hidden',
   ].join(' ');
 
-  const bgDesktop = resolveMediaUrl(section.backgroundMediaId, false);
-  const bgMobile = resolveMediaUrl(section.backgroundMobileMediaId || section.backgroundMediaId, true);
+  const rawBgDesktop = resolveMediaUrl(section.backgroundMediaId, false);
+  const rawBgMobile = resolveMediaUrl(section.backgroundMobileMediaId, true);
+  const bgDesktop = rawBgDesktop || rawBgMobile;
+  const bgMobile = rawBgMobile || rawBgDesktop;
   const fgUrl = resolveMediaUrl(section.foregroundMediaId, false);
   const overlay = section.overlayOpacity ?? 0.45;
   const focalPoint = section.backgroundFocalPoint || 'center center';
@@ -71,22 +73,22 @@ export function PageSectionRenderer({ section }: { section: PageSection }) {
       : '';
 
     const customBgDesktop = (section.revealBackgroundImageUrl || '').trim();
-    const resolvedBgDesktopRaw = customBgDesktop
+    const customBgMobile = (section.revealBackgroundMobileImageUrl || '').trim();
+    const resolvedBgDesktopCandidate = customBgDesktop
       ? resolveAssetUrl(customBgDesktop)
-      : bgDesktop || '';
+      : rawBgDesktop || '';
+    const resolvedBgMobileCandidate = customBgMobile
+      ? resolveAssetUrl(customBgMobile)
+      : rawBgMobile || '';
+    const resolvedBgDesktopRaw = resolvedBgDesktopCandidate || resolvedBgMobileCandidate;
+    const resolvedBgMobileRaw = resolvedBgMobileCandidate || resolvedBgDesktopCandidate;
     const resolvedBgDesktopUrl = resolvedBgDesktopRaw
       ? optimizeCloudinaryDeliveryUrl(resolvedBgDesktopRaw, 1920)
       : '';
-
-    const customBgMobile = (section.revealBackgroundMobileImageUrl || '').trim();
-    const resolvedBgMobileRaw = customBgMobile
-      ? resolveAssetUrl(customBgMobile)
-      : bgMobile && bgMobile !== bgDesktop
-      ? bgMobile
-      : '';
-    const resolvedBgMobileUrl = resolvedBgMobileRaw
-      ? optimizeCloudinaryDeliveryUrl(resolvedBgMobileRaw, 960)
-      : undefined;
+    const resolvedBgMobileUrl =
+      resolvedBgMobileRaw && resolvedBgMobileRaw !== resolvedBgDesktopRaw
+        ? optimizeCloudinaryDeliveryUrl(resolvedBgMobileRaw, 960)
+        : undefined;
 
     const rawCta = (section.ctaLabel || 'SHOP NOW').trim();
     const ctaText = rawCta.includes('→') ? rawCta : `${rawCta} →`;

@@ -1059,10 +1059,16 @@ export async function cancelOrderByCustomerHandler(c: Context<{ Bindings: Env }>
   }
 
   const row = await c.env.DB.prepare(
-    `SELECT id, fulfilment_status, received_at FROM orders WHERE UPPER(order_number) = ? AND phone = ?`
+    `SELECT id, fulfilment_status, received_at, total_paisa, payment_status FROM orders WHERE UPPER(order_number) = ? AND phone = ?`
   )
     .bind(orderNumber, phoneNorm)
-    .first<{ id: string; fulfilment_status: string; received_at: string }>();
+    .first<{
+      id: string;
+      fulfilment_status: string;
+      received_at: string;
+      total_paisa: number;
+      payment_status: string;
+    }>();
 
   if (!row) {
     return c.json({ error: 'Order not found.' }, 404);
@@ -1088,19 +1094,32 @@ export async function cancelOrderByCustomerHandler(c: Context<{ Bindings: Env }>
   }
 
   const { results: itemRows } = await c.env.DB.prepare(
-    `SELECT product_id, variant_id, quantity FROM order_items WHERE order_id = ?`
+    `SELECT product_id, variant_id, quantity, line_total_paisa FROM order_items WHERE order_id = ?`
   )
     .bind(row.id)
-    .all<{ product_id: string | null; variant_id: string | null; quantity: number }>();
+    .all<{ product_id: string | null; variant_id: string | null; quantity: number; line_total_paisa: number }>();
 
+  const productCostMap = new Map<string, number>();
+  const distinctProductIds = Array.from(
+    new Set(itemRows.map((i) => i.product_id).filter((id): id is string => Boolean(id)))
+  );
+  for (const pid of distinctProductIds) {
+    const prod = await c.env.DB.prepare(`SELECT cost_paisa FROM products WHERE id = ?`)
+      .bind(pid)
+      .first<{ cost_paisa: number | null }>();
+    productCostMap.set(pid, Math.max(0, Number(prod?.cost_paisa ?? 0)));
+  }
+
+  let totalUnits = 0;
+  let estimatedCostPaisa = 0;
   const now = nowUtcIso();
-  const restoreStmts: D1PreparedStatement[] = [
-    c.env.DB.prepare(
-      `UPDATE daily_aggregates SET cancelled_count = cancelled_count + 1, updated_at = ? WHERE date_karachi = ?`
-    ).bind(now, getKarachiDateKey(row.received_at)),
-  ];
+  const restoreStmts: D1PreparedStatement[] = [];
 
   for (const item of itemRows) {
+    totalUnits += item.quantity;
+    const lineCost = item.product_id ? (productCostMap.get(item.product_id) ?? 0) * item.quantity : 0;
+    estimatedCostPaisa += lineCost;
+
     if (item.variant_id && item.product_id) {
       restoreStmts.push(
         c.env.DB.prepare(
@@ -1114,7 +1133,42 @@ export async function cancelOrderByCustomerHandler(c: Context<{ Bindings: Env }>
         ).bind(`sm-${randomHex(8)}`, item.variant_id, item.product_id, item.quantity, row.id, now)
       );
     }
+
+    if (item.product_id) {
+      restoreStmts.push(
+        c.env.DB.prepare(
+          `UPDATE product_aggregates
+           SET units_sold = MAX(0, units_sold - ?),
+               gross_revenue_paisa = MAX(0, gross_revenue_paisa - ?),
+               estimated_cost_paisa = MAX(0, estimated_cost_paisa - ?),
+               updated_at = ?
+           WHERE product_id = ?`
+        ).bind(item.quantity, item.line_total_paisa, lineCost, now, item.product_id)
+      );
+    }
   }
+
+  restoreStmts.push(
+    c.env.DB.prepare(
+      `UPDATE daily_aggregates
+       SET orders_count = MAX(0, orders_count - 1),
+           units_sold = MAX(0, units_sold - ?),
+           gross_revenue_paisa = MAX(0, gross_revenue_paisa - ?),
+           verified_receipts_paisa = CASE WHEN ? = 'Verified' THEN MAX(0, verified_receipts_paisa - ?) ELSE verified_receipts_paisa END,
+           estimated_cost_paisa = MAX(0, estimated_cost_paisa - ?),
+           cancelled_count = cancelled_count + 1,
+           updated_at = ?
+       WHERE date_karachi = ?`
+    ).bind(
+      totalUnits,
+      row.total_paisa,
+      row.payment_status,
+      row.total_paisa,
+      estimatedCostPaisa,
+      now,
+      getKarachiDateKey(row.received_at)
+    )
+  );
 
   await c.env.DB.batch(restoreStmts);
   const updated = await loadOrderRecordById(c.env, row.id);

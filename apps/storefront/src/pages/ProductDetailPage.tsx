@@ -103,8 +103,10 @@ export function ProductDetailPage() {
     };
   }, [product, bundle.featureFlags.customerReviewsEnabled]);
 
-  const bgDesktop = resolveMediaUrl(pdpPage.bannerMediaId, false);
-  const bgMobile = resolveMediaUrl(pdpPage.bannerMobileMediaId || pdpPage.bannerMediaId, true);
+  const rawDesktop = resolveMediaUrl(pdpPage.bannerMediaId, false);
+  const rawMobile = resolveMediaUrl(pdpPage.bannerMobileMediaId, true);
+  const bgDesktop = rawDesktop || rawMobile;
+  const bgMobile = rawMobile || rawDesktop;
 
   if (loading && !product) {
     return (

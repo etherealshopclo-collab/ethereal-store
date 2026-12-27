@@ -252,7 +252,7 @@ export const HeroKatanaSplit: React.FC<HeroKatanaSplitProps> = (props) => {
   const sparksCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [isMobile, setIsMobile] = useState(
-    typeof window !== 'undefined' ? window.innerWidth <= 768 : false
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
   );
   const [reducedMotion, setReducedMotion] = useState(
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -270,7 +270,7 @@ export const HeroKatanaSplit: React.FC<HeroKatanaSplitProps> = (props) => {
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
     setReducedMotion(mq.matches);
     const onMq = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
-    const onResize = () => setIsMobile(window.innerWidth <= 768);
+    const onResize = () => setIsMobile(window.innerWidth < 768);
     mq.addEventListener('change', onMq);
     window.addEventListener('resize', onResize);
     return () => {

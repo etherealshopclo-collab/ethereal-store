@@ -6,6 +6,8 @@ import { createLocalD1Database } from '../local-d1.js';
 import { ensureSeeded } from '../seed.js';
 import { pbkdf2Hash, randomHex } from '../services/utils.js';
 import {
+  sanitizeHeaderValue,
+  sendNewOrderNtfy,
   validateNtfyClickUrl,
   validateNtfyServerUrl,
   validateNtfyTopic,
@@ -345,7 +347,7 @@ describe('ntfy push notifications', () => {
     const lastCall = fetchMock.mock.calls[fetchMock.mock.calls.length - 1];
     expect(lastCall[0]).toBe('https://ntfy.sh/secret-worker-topic-999');
     const lastHeaders = lastCall[1]?.headers as Record<string, string>;
-    expect(lastHeaders.Title).toBe('ETHEREAL — Test Notification');
+    expect(lastHeaders.Title).toBe('ETHEREAL - Test Notification');
     expect(lastHeaders.Authorization).toBe('Bearer tk_super_secret_token');
 
     // Admin settings metadata reports secret override without leaking secret token/topic
@@ -358,5 +360,112 @@ describe('ntfy push notifications', () => {
     expect(settingsJson.ntfyMeta.hasEnvToken).toBe(true);
     expect(settingsText).not.toContain('secret-worker-topic-999');
     expect(settingsText).not.toContain('tk_super_secret_token');
+  });
+
+  it('normalizes dashes/quotes/NBSP and strips non-ASCII in sanitizeHeaderValue', () => {
+    const raw = 'Order\u00A0#101 \u2014 \u201CBlade\u201D \u2018Tee\u2019 \u2013 \u2212Rs.\u202F2,500 \uD83D\uDD25\r\nNext';
+    const cleaned = sanitizeHeaderValue(raw);
+    expect(cleaned).toBe('Order #101 - "Blade" \'Tee\' - -Rs. 2,500 Next');
+    expect(/^[\x20-\x7E]*$/.test(cleaned)).toBe(true);
+  });
+
+  it('sends strictly ASCII Title on sendNewOrderNtfy, retries transient 429/502, and writes audit_logs', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('rate limited', { status: 429 }))
+      .mockResolvedValueOnce(new Response('bad gateway', { status: 502 }))
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+
+    const sampleOrder = {
+      id: 'ord-ntfy-retry-1',
+      orderNumber: 'ETH-9099',
+      customerId: 'cust-1',
+      receivedAt: new Date().toISOString(),
+      firstName: 'Zain',
+      lastName: 'Khan',
+      phone: '03001234567',
+      email: null,
+      addressLine1: '12 Street',
+      addressLine2: null,
+      city: 'Karachi',
+      province: 'Sindh',
+      country: 'Pakistan',
+      postalCode: '75500',
+      orderNotes: null,
+      paymentMethod: 'COD' as const,
+      paymentStatus: 'Unpaid' as const,
+      paymentProofMediaId: null,
+      paymentProofUrl: null,
+      transactionReference: null,
+      fulfilmentStatus: 'Confirmed' as const,
+      cancellationReason: null,
+      courierName: null,
+      trackingNumber: null,
+      duplicateWarning: null,
+      subtotalPaisa: 250000,
+      discountPaisa: 0,
+      deliveryPaisa: 25000,
+      totalPaisa: 275000,
+      couponCode: null,
+      policyVersionAccepted: '2026-v1',
+      retentionEligibleAt: new Date().toISOString(),
+      deliveredAt: null,
+      items: [
+        {
+          id: 'oi-1',
+          orderId: 'ord-ntfy-retry-1',
+          productId: 'prod-1',
+          variantId: 'var-1',
+          productName: 'The Blade Tee',
+          variantSize: 'L',
+          variantColor: null,
+          sku: 'BLADE-L',
+          imageUrl: '',
+          unitPricePaisa: 250000,
+          quantity: 1,
+          lineTotalPaisa: 250000,
+        },
+      ],
+      holds: [],
+    };
+
+    const result = await sendNewOrderNtfy(env, sampleOrder);
+    expect(result).toEqual({ ok: true, status: 200 });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    const sentHeaders = fetchMock.mock.calls[0][1]?.headers as Record<string, string>;
+    expect(/^[\x20-\x7E]+$/.test(sentHeaders.Title)).toBe(true);
+    expect(sentHeaders.Title).toContain('New ETHEREAL Order #ETH-9099 - Rs. 2,750');
+
+    const sentLog = await env.DB.prepare(
+      `SELECT action, actor_email, target_id FROM audit_logs WHERE target_id = ? AND action = 'ntfy_order_alert_sent' ORDER BY created_at DESC LIMIT 1`
+    )
+      .bind(sampleOrder.id)
+      .first<{ action: string; actor_email: string; target_id: string }>();
+    expect(sentLog).toEqual({
+      action: 'ntfy_order_alert_sent',
+      actor_email: 'system:ntfy',
+      target_id: sampleOrder.id,
+    });
+
+    // Non-retryable 403 fails immediately without retrying and logs ntfy_delivery_failed
+    fetchMock.mockClear();
+    fetchMock.mockResolvedValueOnce(new Response('forbidden', { status: 403 }));
+    const failOrder = { ...sampleOrder, id: 'ord-ntfy-fail-1', orderNumber: 'ETH-9100' };
+    const failRes = await sendNewOrderNtfy(env, failOrder);
+    expect(failRes.ok).toBe(false);
+    expect(failRes.status).toBe(403);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const failLog = await env.DB.prepare(
+      `SELECT action, actor_email, target_id FROM audit_logs WHERE target_id = ? AND action = 'ntfy_delivery_failed' ORDER BY created_at DESC LIMIT 1`
+    )
+      .bind(failOrder.id)
+      .first<{ action: string; actor_email: string; target_id: string }>();
+    expect(failLog).toEqual({
+      action: 'ntfy_delivery_failed',
+      actor_email: 'system:ntfy',
+      target_id: failOrder.id,
+    });
   });
 });
