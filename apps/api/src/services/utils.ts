@@ -467,7 +467,23 @@ export async function verifyDraftPreviewToken(env: Env, token: string | undefine
   return constantTimeEqual(sig, expected);
 }
 
-function matchesPagesPreviewSubdomain(normalizedOrigin: string, allowedEntry: string): boolean {
+const STOREFRONT_PAGES_ALIASES = [
+  'https://ethereal-store.pages.dev',
+  'https://ethereal-storefront.pages.dev',
+] as const;
+
+export function expandStorefrontAliasOrigins(allowedEntries: string[]): string[] {
+  const expanded = new Set(allowedEntries.map((s) => s.trim().replace(/\/$/, '')).filter(Boolean));
+  const hasStorefrontAlias = STOREFRONT_PAGES_ALIASES.some((alias) => expanded.has(alias));
+  if (hasStorefrontAlias) {
+    for (const alias of STOREFRONT_PAGES_ALIASES) {
+      expanded.add(alias);
+    }
+  }
+  return Array.from(expanded);
+}
+
+export function matchesPagesPreviewSubdomain(normalizedOrigin: string, allowedEntry: string): boolean {
   let candidateUrl: URL;
   let allowedUrl: URL;
   try {
@@ -485,13 +501,14 @@ function matchesPagesPreviewSubdomain(normalizedOrigin: string, allowedEntry: st
 }
 
 export function resolveAllowedOrigin(env: Env, origin: string | undefined): string {
-  const allowed = (env.ALLOWED_ORIGINS || 'http://localhost:3000')
+  const rawAllowed = (env.ALLOWED_ORIGINS || 'http://localhost:3000')
     .split(',')
     .map((s) => s.trim().replace(/\/$/, ''))
     .filter(Boolean);
+  const allowed = expandStorefrontAliasOrigins(rawAllowed);
   const isProd = env.APP_ENV === 'production';
 
-  if (!origin) return allowed[0] || '';
+  if (!origin) return rawAllowed[0] || '';
   const normalized = origin.trim().replace(/\/$/, '');
   if (allowed.includes(normalized)) {
     return origin;

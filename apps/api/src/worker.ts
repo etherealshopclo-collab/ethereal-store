@@ -14,7 +14,12 @@ import {
   uploadPaymentProofHandler,
   validateCouponHandler,
 } from './services/checkout.js';
-import { resolveAllowedOrigin, verifyDraftPreviewToken } from './services/utils.js';
+import {
+  expandStorefrontAliasOrigins,
+  matchesPagesPreviewSubdomain,
+  resolveAllowedOrigin,
+  verifyDraftPreviewToken,
+} from './services/utils.js';
 import { runRetentionEngine } from './services/retention.js';
 import { createEncryptedBackup } from './services/storage-backup.js';
 import { createAdminRoutes } from './routes/admin.js';
@@ -312,14 +317,19 @@ export function createApiApp() {
   app.post('/api/storefront/newsletter/unsubscribe', unsubscribeNewsletterHandler);
 
   const resolveSafePublicOrigin = (env: Env, rawOrigin: string | undefined): string => {
-    const allowed = (env.ALLOWED_ORIGINS || 'https://ethereal-storefront.pages.dev')
+    const rawAllowed = (env.ALLOWED_ORIGINS || 'https://ethereal-store.pages.dev')
       .split(',')
       .map((s) => s.trim().replace(/\/$/, ''))
       .filter((s) => /^https?:\/\//i.test(s));
-    const fallback = allowed[0] || 'https://ethereal-storefront.pages.dev';
+    const allowed = expandStorefrontAliasOrigins(rawAllowed);
+    const fallback = rawAllowed[0] || 'https://ethereal-store.pages.dev';
     if (!rawOrigin) return fallback;
     const candidate = rawOrigin.trim().replace(/\/$/, '');
-    return allowed.includes(candidate) ? candidate : fallback;
+    if (allowed.includes(candidate)) return candidate;
+    if (allowed.some((entry) => matchesPagesPreviewSubdomain(candidate, entry))) {
+      return candidate;
+    }
+    return fallback;
   };
 
   const escapeXml = (s: string): string =>

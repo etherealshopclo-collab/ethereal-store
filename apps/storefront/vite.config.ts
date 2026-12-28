@@ -12,6 +12,7 @@ export default defineConfig({
   },
   build: {
     target: 'es2020',
+    modulePreload: false,
     cssCodeSplit: true,
     sourcemap: false,
     rollupOptions: {

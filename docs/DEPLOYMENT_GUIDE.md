@@ -1,6 +1,6 @@
 # ETHEREAL — Consolidated Deployment & Real-Service Verification Guide
 
-> **Single Environment Policy**: Both Storefront (`ethereal-storefront`) and Admin (`ethereal-admin`) share ONE Worker (`ethereal-api`), ONE D1 database (`ethereal-db-prod`), ONE Cloudinary cloud (`cslaqsdf`), and ONE private Backblaze B2 bucket (`ethereal-backups-prod`).
+> **Single Environment Policy**: Both Storefront (`ethereal-store` → `https://ethereal-store.pages.dev`) and Admin (`ethereal-admin` → `https://ethereal-admin.pages.dev`) share ONE Worker (`ethereal-api`), ONE D1 database (`ethereal-db-prod`), ONE Cloudinary cloud (`cslaqsdf`), and ONE private Backblaze B2 bucket (`ethereal-backups-prod`).
 
 ---
 
@@ -42,26 +42,26 @@ Check health immediately:
 - Open `https://<your-worker-url>/api/health` -> verify `status: "ok"`, `currency: "PKR"`, `timezone: "Asia/Karachi"`, `databaseReady: true`.
 
 ### Step C — Deploy Separate Storefront & Admin Cloudflare Pages Projects (`.pages.dev`)
-1. **Storefront (`ethereal-storefront`)**:
+1. **Storefront (`ethereal-store`)**:
    - Root directory: `/` (blank)
    - Build command: `bun run --filter=@ethereal/shared build && bun run --filter=@ethereal/storefront build`
    - Output directory: `apps/storefront/dist`
    - Build Env Var: `VITE_API_BASE_URL=https://<your-worker-url>/api`
-   - Deploy and note URL (e.g. `https://ethereal-storefront.pages.dev`).
+   - Deploy and note URL (`https://ethereal-store.pages.dev`).
 2. **Admin Panel (`ethereal-admin`)**:
    - Root directory: `/` (blank)
    - Build command: `bun run --filter=@ethereal/shared build && bun run --filter=@ethereal/admin build`
    - Output directory: `apps/admin/dist`
    - Build Env Vars:
      - `VITE_API_BASE_URL=https://<your-worker-url>/api`
-     - `VITE_STOREFRONT_URL=https://<your-storefront>.pages.dev`
-   - Deploy and note URL (e.g. `https://ethereal-admin.pages.dev`).
+     - `VITE_STOREFRONT_URL=https://ethereal-store.pages.dev`
+   - Deploy and note URL (`https://ethereal-admin.pages.dev`).
 
 ### Step D — Lock Strict CORS & Initialize Owner Security
 1. In **Cloudflare Dashboard → `ethereal-api` → Settings → Variables**:
-   - Set `ALLOWED_ORIGINS` = `https://<your-storefront>.pages.dev,https://<your-admin>.pages.dev`
-   - Set `ADMIN_APP_URL` = `https://<your-admin>.pages.dev`
-2. Open `https://<your-admin>.pages.dev` → complete **Initialize Owner Access** (`ethereal.shop.clo@gmail.com` + `OWNER_BOOTSTRAP_SECRET`).
+   - Set `ALLOWED_ORIGINS` = `https://ethereal-store.pages.dev,https://ethereal-admin.pages.dev`
+   - Set `ADMIN_APP_URL` = `https://ethereal-admin.pages.dev`
+2. Open `https://ethereal-admin.pages.dev` → complete **Initialize Owner Access** (`ethereal.shop.clo@gmail.com` + `OWNER_BOOTSTRAP_SECRET`).
 3. Immediately open **16. Security & Access** → enable **2FA TOTP** and store your 8 recovery codes offline.
 
 ---
@@ -81,7 +81,7 @@ Once deployed with real secrets, run through every item below on your live URLs:
 
 ## 4. Later Updates: Storefront Custom Domain & Optional Google OAuth
 
-- **Custom Domain on Storefront Only**: Attach your custom domain exclusively to `ethereal-storefront` in Cloudflare Pages, keep `ethereal-admin` on `.pages.dev`, add your new custom domain (`https://yourdomain.pk,https://www.yourdomain.pk,https://<your-admin>.pages.dev`) to `ALLOWED_ORIGINS` on `ethereal-api`, update `VITE_STOREFRONT_URL` on `ethereal-admin`, and redeploy Pages.
+- **Custom Domain on Storefront Only**: Attach your custom domain exclusively to `ethereal-store` in Cloudflare Pages, keep `ethereal-admin` on `.pages.dev`, add your new custom domain (`https://yourdomain.pk,https://www.yourdomain.pk,https://ethereal-admin.pages.dev`) to `ALLOWED_ORIGINS` on `ethereal-api`, update `VITE_STOREFRONT_URL` on `ethereal-admin`, and redeploy Pages.
 - **Optional Google Sign-In**: In GCP Project `ethereal-d8f2f`, rotate the Client Secret, set **Authorized JavaScript Origin** = `https://<your-admin>.pages.dev` and **Authorized Redirect URI** = `https://<your-worker-url>/api/admin/auth/google/callback`, add `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` on `ethereal-api`, and toggle **Google Sign-In** ON in **Admin → 15. Feature Flags**.
 
 ---

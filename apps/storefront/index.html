@@ -16,11 +16,14 @@
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link rel="preconnect" href="https://res.cloudinary.com" crossorigin />
-    <link rel="dns-prefetch" href="https://res.cloudinary.com" />
     <script>
       (function () {
         try {
+          var preconnect = document.createElement('link');
+          preconnect.rel = 'preconnect';
+          preconnect.href = 'https://res.cloudinary.com';
+          preconnect.crossOrigin = '';
+          document.head.appendChild(preconnect);
           var url = localStorage.getItem('ethereal_hero_logo_preload_v1');
           if (url && /^https:\/\//i.test(url)) {
             var link = document.createElement('link');

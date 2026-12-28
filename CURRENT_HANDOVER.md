@@ -9,7 +9,7 @@
 
 ETHEREAL runs as **one unified Production environment** across all configs, code, and documentation:
 
-- **Storefront (Cloudflare Pages)**: `ethereal-storefront` (`apps/storefront`)
+- **Storefront (Cloudflare Pages)**: `ethereal-store` (`apps/storefront` → `https://ethereal-store.pages.dev`)
 - **Admin Console (Cloudflare Pages)**: `ethereal-admin` (`apps/admin`)
 - **API Worker & Daily Cron (Cloudflare Workers)**: `ethereal-api` (`apps/api`, `wrangler.toml`)
   - Runs with `APP_ENV = "production"` on Cloudflare Workers so fail-closed security guards (`SESSION_SECRET`, `BACKUP_ENCRYPTION_KEY`, mandatory B2/Cloudinary creds, strict `ALLOWED_ORIGINS`) remain enforced.
@@ -26,9 +26,9 @@ ETHEREAL runs as **one unified Production environment** across all configs, code
 ## 2. Architecture & Cross-Origin Summary
 
 - **Code & `.env.example` Default**: `VITE_API_BASE_URL=/api` (works natively on `localhost:3000` or same-domain custom Worker routes).
-- **Cloudflare `.pages.dev` + `.workers.dev` Deployment**: Pages static hosting has no reverse proxy for `/api/*`, so Storefront and Admin Pages builds set `VITE_API_BASE_URL=https://ethereal-api.ethereal-shop-clo.workers.dev/api` (and Admin also sets `VITE_STOREFRONT_URL=https://<your-storefront>.pages.dev`).
+- **Cloudflare `.pages.dev` + `.workers.dev` Deployment**: Both Pages projects deploy with Root directory `/` so the monorepo root `/functions/api/[[path]].ts` proxy handles same-origin `/api/*` requests with automatic client failover to `https://ethereal-api.ethereal-shop-clo.workers.dev/api` (and Admin sets `VITE_STOREFRONT_URL=https://ethereal-store.pages.dev` or auto-derives it from `ethereal-admin.pages.dev`).
 - **Cloudflare GitHub Builds**: Always leave Root directory blank (`/`) and use `bun run --filter=...` build commands (never `npm install`, because `bun.lock` makes Cloudflare auto-run `bun install`).
-- **Later Custom Domain (Storefront Only)**: Attach your domain to `ethereal-storefront` only, keep `ethereal-admin` on `.pages.dev`, update `ALLOWED_ORIGINS` on `ethereal-api` and `VITE_STOREFRONT_URL` on `ethereal-admin`, and redeploy Pages.
+- **Later Custom Domain (Storefront Only)**: Attach your domain to `ethereal-store` only, keep `ethereal-admin` on `.pages.dev`, update `ALLOWED_ORIGINS` on `ethereal-api` and `VITE_STOREFRONT_URL` on `ethereal-admin`, and redeploy Pages.
 
 ---
 

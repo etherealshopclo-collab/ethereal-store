@@ -6,8 +6,8 @@ ETHEREAL deploys as **one unified environment** inside Cloudflare's free tier (n
 - **One Worker (`ethereal-api`)**: Backend Hono API + daily scheduled Cron Trigger (`0 19 * * *` UTC = `00:00 Asia/Karachi`).
 - **One D1 Database (`ethereal-db-prod`)**: `4c6e6635-f35b-4b66-919a-b0c0c3587aa0`.
 - **Two Separate Pages Apps (sharing the same Worker & D1)**:
-  - `ethereal-storefront` (`apps/storefront`)
-  - `ethereal-admin` (`apps/admin`)
+  - `ethereal-store` (`apps/storefront` → `https://ethereal-store.pages.dev`)
+  - `ethereal-admin` (`apps/admin` → `https://ethereal-admin.pages.dev`)
 
 ---
 
@@ -44,14 +44,14 @@ npx wrangler secret put B2_APPLICATION_KEY
 - **Code & `.env.example` Default**: Both `apps/storefront/src/context/StoreContext.tsx` and `apps/admin/src/api.ts` keep `VITE_API_BASE_URL=/api` as the fallback default for local unified dev (`localhost:3000`) and future same-domain custom Worker routes.
 - **Why Initial `.pages.dev` + `.workers.dev` Builds Use `VITE_API_BASE_URL=https://<worker>.workers.dev/api`**:
   - `apps/storefront` and `apps/admin` deploy as static SPAs on separate `.pages.dev` subdomains, while `ethereal-api` sits on `.workers.dev`.
-  - No Pages Function `/api/*` reverse proxy exists in the repo, Pages `_redirects` only performs `301/302` redirects (not HTTP proxying), and Cloudflare Worker Routes only attach to custom domains (not `.pages.dev`).
-  - Therefore, configuring `VITE_API_BASE_URL=https://<your-worker>.workers.dev/api` inside Cloudflare Pages build settings routes all API calls and `/api/media/object/*` asset URLs directly to `ethereal-api`, backed by strict `ALLOWED_ORIGINS` CORS and `HttpOnly; Secure; SameSite=None` + Bearer auth.
+  - The monorepo root `/functions/api/[[path]].ts` Pages Function proxies same-origin `/api/*` requests to `ethereal-api`, constrained by explicit `public/_routes.json` (`include: ["/api/*"]`, `exclude: ["/assets/*"]`).
+  - Client API helpers also keep automatic failover to `VITE_API_BASE_URL` / `https://ethereal-api.ethereal-shop-clo.workers.dev/api`, backed by strict `ALLOWED_ORIGINS` CORS and `HttpOnly; Secure; SameSite=None` + Bearer auth.
 
 ---
 
 ## 5. Cloudflare Pages Settings (`.pages.dev` First → Storefront Custom Domain Later)
 
-### Storefront (`ethereal-storefront`)
+### Storefront (`ethereal-store`)
 - **Root directory**: `/` (blank — never `apps/storefront`, because workspace dependencies resolve from root)
 - **Build command**: `bun run --filter=@ethereal/shared build && bun run --filter=@ethereal/storefront build` *(Cloudflare auto-runs `bun install` via `bun.lock`; do not run `npm install`/`npm ci` on top of it)*
 - **Build output directory**: `apps/storefront/dist`
@@ -63,13 +63,13 @@ npx wrangler secret put B2_APPLICATION_KEY
 - **Build output directory**: `apps/admin/dist`
 - **Build Env Vars**:
   - `VITE_API_BASE_URL=https://<your-worker>.workers.dev/api`
-  - `VITE_STOREFRONT_URL=https://<your-storefront>.pages.dev`
-- **SPA Routing**: Neither app contains `404.html` or `_redirects`, so Cloudflare Pages serves `/index.html` automatically (`200 OK`) on refresh/deep links.
+  - `VITE_STOREFRONT_URL=https://ethereal-store.pages.dev`
+- **SPA Routing**: `public/_redirects` (`/* /index.html 200`) handles client-side routes, while `public/_routes.json` limits Pages Functions strictly to `/api/*`.
 - **Strict CORS on `ethereal-api`**: After deploying both Pages apps, set `ALLOWED_ORIGINS` on `ethereal-api` to:
   ```text
-  https://<your-storefront>.pages.dev,https://<your-admin>.pages.dev
+  https://ethereal-store.pages.dev,https://ethereal-admin.pages.dev
   ```
-- **Later Storefront Custom Domain Only**: Attach your domain only to `ethereal-storefront`, keep `ethereal-admin` on `.pages.dev`, add your custom Storefront domain to `ALLOWED_ORIGINS` on `ethereal-api`, and update `VITE_STOREFRONT_URL` on `ethereal-admin`.
+- **Later Storefront Custom Domain Only**: Attach your domain only to `ethereal-store`, keep `ethereal-admin` on `.pages.dev`, add your custom Storefront domain to `ALLOWED_ORIGINS` on `ethereal-api`, and update `VITE_STOREFRONT_URL` on `ethereal-admin`.
 
 ---
 

@@ -77,8 +77,26 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
+const SOCIAL_TRACKING_PARAMS = new Set([
+  'fbclid',
+  'igsh',
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_term',
+  'utm_content',
+]);
+
 function getRouteKey(loc: Location): string {
-  return `${loc.pathname}${loc.search}`;
+  if (!loc.search) return loc.pathname;
+  const params = new URLSearchParams(loc.search);
+  for (const key of Array.from(params.keys())) {
+    if (SOCIAL_TRACKING_PARAMS.has(key.toLowerCase())) {
+      params.delete(key);
+    }
+  }
+  const cleanSearch = params.toString();
+  return cleanSearch ? `${loc.pathname}?${cleanSearch}` : loc.pathname;
 }
 
 function scrollForLocation(loc: Location) {

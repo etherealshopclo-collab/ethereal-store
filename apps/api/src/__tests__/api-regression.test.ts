@@ -2216,4 +2216,39 @@ describe('ETHEREAL Platform Regression Suite', () => {
       )
     ).toBe('198.51.100.7');
   });
+
+  it('accepts ethereal-store.pages.dev and ethereal-storefront.pages.dev as sibling CORS aliases (with previews) while rejecting unrelated .pages.dev hosts', () => {
+    const withShort: Env = {
+      ...env,
+      APP_ENV: 'production',
+      ALLOWED_ORIGINS: 'https://ethereal-store.pages.dev,https://ethereal-admin.pages.dev',
+    };
+    expect(resolveAllowedOrigin(withShort, 'https://ethereal-store.pages.dev')).toBe(
+      'https://ethereal-store.pages.dev'
+    );
+    expect(resolveAllowedOrigin(withShort, 'https://ethereal-storefront.pages.dev')).toBe(
+      'https://ethereal-storefront.pages.dev'
+    );
+    expect(resolveAllowedOrigin(withShort, 'https://abc123.ethereal-store.pages.dev')).toBe(
+      'https://abc123.ethereal-store.pages.dev'
+    );
+    expect(resolveAllowedOrigin(withShort, 'https://abc123.ethereal-storefront.pages.dev')).toBe(
+      'https://abc123.ethereal-storefront.pages.dev'
+    );
+    expect(resolveAllowedOrigin(withShort, 'https://evil-clone.pages.dev')).toBe('');
+    expect(resolveAllowedOrigin(withShort, 'https://ethereal-store.pages.dev.evil.com')).toBe('');
+
+    const withLong: Env = {
+      ...env,
+      APP_ENV: 'production',
+      ALLOWED_ORIGINS: 'https://ethereal-storefront.pages.dev,https://ethereal-admin.pages.dev',
+    };
+    expect(resolveAllowedOrigin(withLong, 'https://ethereal-store.pages.dev')).toBe(
+      'https://ethereal-store.pages.dev'
+    );
+    expect(resolveAllowedOrigin(withLong, 'https://deadbeef.ethereal-store.pages.dev')).toBe(
+      'https://deadbeef.ethereal-store.pages.dev'
+    );
+    expect(resolveAllowedOrigin(withLong, 'https://evil-clone.pages.dev')).toBe('');
+  });
 });

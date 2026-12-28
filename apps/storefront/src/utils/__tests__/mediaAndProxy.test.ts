@@ -259,4 +259,25 @@ describe('Storefront apiClient normalization & automatic Worker failover', () =>
     expect(capturedBody).toBe(payload);
     expect(await res.json()).toEqual({ orderNumber: 'ETH-999' });
   });
+
+  it('ships valid Cloudflare Pages _routes.json files scoped strictly to /api/* and excluding /assets/*', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const expected = {
+      version: 1,
+      include: ['/api/*'],
+      exclude: ['/assets/*'],
+    };
+
+    for (const relPath of [
+      '../../../public/_routes.json',
+      '../../../../../apps/admin/public/_routes.json',
+    ]) {
+      const resolved = path.resolve(import.meta.dirname, relPath);
+      const raw = fs.readFileSync(resolved, 'utf-8');
+      expect(raw.charCodeAt(0)).not.toBe(0xfeff);
+      expect(raw).not.toContain('\r');
+      expect(JSON.parse(raw)).toEqual(expected);
+    }
+  });
 });
